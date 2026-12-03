@@ -9,11 +9,28 @@ interface Voice {
   env: GainNode;
 }
 
+/** Original uploaded audio played behind the synthesized parts. `null` = off. */
+export interface BackingTrack {
+  file: Blob;
+  volume: number; // 0..1
+}
+
+function createContext(): AudioContext {
+  const AC: typeof AudioContext =
+    window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+  return new AC();
+}
+
 /**
  * Web Audio playback of several parts. Positions are song seconds; `tempo` scales playback speed.
  * Part gains are applied live through one GainNode per part.
  */
-export function usePlayer(parts: readonly HarmonyPart[], mix: MixState, tempo: number) {
+export function usePlayer(
+  parts: readonly HarmonyPart[],
+  mix: MixState,
+  tempo: number,
+  backing: BackingTrack | null = null,
+) {
   const [playing, setPlaying] = useState(false);
   const [position, setPosition] = useState(0);
   const duration = totalDuration(parts);
@@ -28,6 +45,46 @@ export function usePlayer(parts: readonly HarmonyPart[], mix: MixState, tempo: n
   const playingRef = useRef(false);
   const tempoRef = useRef(tempo);
   const mixRef = useRef(mix);
+  const backingBufRef = useRef<AudioBuffer | null>(null);
+  const backingFileRef = useRef<Blob | null>(null);
+  const backingSrcRef = useRef<AudioBufferSourceNode | null>(null);
+  const backingGainRef = useRef<GainNode | null>(null);
+  const backingRef = useRef(backing);
+  const [backingError, setBackingError] = useState<string | null>(null);
+
+  // Decode the uploaded file once per file, so Play can start it in sync with the parts.
+  const backingFile = backing?.file ?? null;
+  useEffect(() => {
+    if (!backingFile || backingFileRef.current === backingFile) return;
+    backingFileRef.current = backingFile;
+    backingBufRef.current = null;
+    let cancelled = false;
+    (async () => {
+      try {
+        const ctx = ctxRef.current ?? createContext();
+        ctxRef.current = ctx;
+        const buf = await ctx.decodeAudioData(await backingFile.arrayBuffer());
+        if (!cancelled) {
+          backingBufRef.current = buf;
+          setBackingError(null);
+        }
+      } catch (e) {
+        if (!cancelled) setBackingError(e instanceof Error ? e.message : String(e));
+      }
+    })();
+    return () => {
+      cancelled = true;
+      if (backingBufRef.current === null) backingFileRef.current = null;
+    };
+  }, [backingFile]);
+
+  useEffect(() => {
+    backingRef.current = backing;
+    const ctx = ctxRef.current;
+    if (ctx && backingGainRef.current && backing) {
+      backingGainRef.current.gain.setTargetAtTime(backing.volume, ctx.currentTime, 0.015);
+    }
+  }, [backing]);
 
   useEffect(() => {
     mixRef.current = mix;
@@ -49,6 +106,15 @@ export function usePlayer(parts: readonly HarmonyPart[], mix: MixState, tempo: n
       v.env.disconnect();
     }
     voicesRef.current = [];
+    try {
+      backingSrcRef.current?.stop();
+    } catch {
+      /* already stopped */
+    }
+    backingSrcRef.current?.disconnect();
+    backingGainRef.current?.disconnect();
+    backingSrcRef.current = null;
+    backingGainRef.current = null;
     partGainsRef.current.forEach((g) => g.disconnect());
     partGainsRef.current = [];
   }, []);
@@ -69,10 +135,7 @@ export function usePlayer(parts: readonly HarmonyPart[], mix: MixState, tempo: n
   const start = useCallback(
     async (fromSec: number) => {
       teardown();
-      const AC: typeof AudioContext =
-        window.AudioContext ??
-        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      const ctx = ctxRef.current ?? new AC();
+      const ctx = ctxRef.current ?? createContext();
       ctxRef.current = ctx;
       if (ctx.state === "suspended") await ctx.resume();
 
@@ -80,6 +143,22 @@ export function usePlayer(parts: readonly HarmonyPart[], mix: MixState, tempo: n
       const t0 = ctx.currentTime + 0.05;
       fromRef.current = fromSec;
       startedAtRef.current = t0;
+
+      // Original audio behind the parts (same timeline as the extracted notes). Only at normal speed:
+      // playbackRate would shift its pitch against the synthesized parts.
+      const buf = backingBufRef.current;
+      const bk = backingRef.current;
+      if (buf && bk && speed === 1 && fromSec < buf.duration) {
+        const g = ctx.createGain();
+        g.gain.value = bk.volume;
+        g.connect(ctx.destination);
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+        src.connect(g);
+        src.start(t0, fromSec);
+        backingSrcRef.current = src;
+        backingGainRef.current = g;
+      }
 
       parts.forEach((part, i) => {
         const pg = ctx.createGain();
@@ -161,5 +240,5 @@ export function usePlayer(parts: readonly HarmonyPart[], mix: MixState, tempo: n
     [teardown],
   );
 
-  return { playing, position, duration, play, stop, seek };
+  return { playing, position, duration, play, stop, seek, backingError };
 }

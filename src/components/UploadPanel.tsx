@@ -7,6 +7,8 @@ import type { Melody, UploadStatus } from "@/lib/types";
 interface Props {
   status: UploadStatus | null;
   onStatus: (s: UploadStatus | null) => void;
+  /** Called with the uploaded file once extraction succeeds, so the guide can play it as backing audio. */
+  onFile?: (file: File | null) => void;
 }
 
 const STEPS: Array<{ state: UploadStatus["state"]; label: string }> = [
@@ -21,7 +23,7 @@ function friendlyError(e: unknown): string {
   return `Melody extraction failed: ${raw}`;
 }
 
-export function UploadPanel({ status, onStatus }: Props) {
+export function UploadPanel({ status, onStatus, onFile }: Props) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
   const [fileName, setFileName] = useState<string | null>(null);
@@ -29,6 +31,7 @@ export function UploadPanel({ status, onStatus }: Props) {
 
   async function handleFile(file: File) {
     setFileName(file.name);
+    onFile?.(null);
     onStatus({ state: "uploading" });
     if (!file.type.startsWith("audio/")) {
       onStatus({ state: "error", message: `"${file.name}" is not an audio file (type: ${file.type || "unknown"}).` });
@@ -40,6 +43,7 @@ export function UploadPanel({ status, onStatus }: Props) {
       const melody: Melody = await extractMelody(file, (progress) =>
         onStatus({ state: "extracting", progress: Math.max(0, Math.min(1, progress)) }),
       );
+      onFile?.(file);
       onStatus({ state: "done", melody });
     } catch (e) {
       onStatus({ state: "error", message: friendlyError(e) });

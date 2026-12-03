@@ -13,9 +13,10 @@ interface Props {
   onSong: (id: string) => void;
   upload: UploadStatus | null;
   onUpload: (s: UploadStatus | null) => void;
+  onFile?: (file: File | null) => void;
 }
 
-export function SourceStep({ tab, onTab, songId, onSong, upload, onUpload }: Props) {
+export function SourceStep({ tab, onTab, songId, onSong, upload, onUpload, onFile }: Props) {
   const tabs: Array<{ id: SourceTab; label: string }> = [
     { id: "library", label: "Library" },
     { id: "upload", label: "Upload" },
@@ -70,7 +71,7 @@ export function SourceStep({ tab, onTab, songId, onSong, upload, onUpload }: Pro
         </div>
       ) : (
         <div role="tabpanel" id="panel-upload" aria-labelledby="tab-upload">
-          <UploadPanel status={upload} onStatus={onUpload} />
+          <UploadPanel status={upload} onStatus={onUpload} onFile={onFile} />
         </div>
       )}
     </div>

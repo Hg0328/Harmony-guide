@@ -12,6 +12,8 @@ interface Props {
   singers: number;
   preset: ThreeVoicePreset;
   ranges: Array<[number, number] | null>;
+  /** Uploaded original audio, played behind the parts when present. */
+  backingFile?: Blob | null;
   onBack: () => void;
 }
 
@@ -38,7 +40,7 @@ function compute(melody: Melody, singers: number, preset: ThreeVoicePreset, rang
   }
 }
 
-export function GuideView({ melody, singers, preset, ranges, onBack }: Props) {
+export function GuideView({ melody, singers, preset, ranges, backingFile = null, onBack }: Props) {
   const computed = useMemo(() => compute(melody, singers, preset, ranges), [melody, singers, preset, ranges]);
   const parts = computed.kind === "ok" ? computed.result.parts : computed.parts;
 
@@ -48,7 +50,14 @@ export function GuideView({ melody, singers, preset, ranges, onBack }: Props) {
   const [practice, setPractice] = useState(false);
   const [mine, setMine] = useState(0);
   const mix: MixState = useMemo(() => ({ muted, solo, practice, mine }), [muted, solo, practice, mine]);
-  const player = usePlayer(parts, mix, tempo);
+  const [backingOn, setBackingOn] = useState(true);
+  const [backingVol, setBackingVol] = useState(0.8);
+  const backing = useMemo(
+    () => (backingFile && backingOn && tempo === 1 ? { file: backingFile, volume: backingVol } : null),
+    [backingFile, backingOn, backingVol, tempo],
+  );
+  // Keep the file decoded even while the toggle is off or the tempo is changed.
+  const player = usePlayer(parts, mix, tempo, backing ?? (backingFile ? { file: backingFile, volume: 0 } : null));
   const uid = useId();
 
   const silent = useMemo(() => {
@@ -141,6 +150,37 @@ export function GuideView({ melody, singers, preset, ranges, onBack }: Props) {
           />
         </label>
       </div>
+
+      {backingFile && (
+        <fieldset className="flex flex-wrap items-center gap-3 rounded-md border border-zinc-300 p-3 dark:border-zinc-700" data-testid="backing">
+          <legend className="px-1 text-sm font-medium">Original audio</legend>
+          <label className="flex min-h-11 items-center gap-2 text-sm">
+            <input type="checkbox" checked={backingOn} onChange={(e) => setBackingOn(e.target.checked)} className="h-5 w-5" />
+            Play the uploaded song behind the parts
+          </label>
+          <label className="flex items-center gap-2 text-sm">
+            Volume
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={backingVol}
+              onChange={(e) => setBackingVol(Number(e.target.value))}
+              aria-valuetext={`${Math.round(backingVol * 100)} percent`}
+              className="h-11 w-32"
+            />
+          </label>
+          {tempo !== 1 && (
+            <p className="text-sm text-zinc-600 dark:text-zinc-400">Original audio plays only at 100% tempo.</p>
+          )}
+          {player.backingError && (
+            <p role="alert" className="text-sm text-red-800 dark:text-red-200">
+              Could not decode the original audio: {player.backingError}
+            </p>
+          )}
+        </fieldset>
+      )}
 
       <ul className="flex flex-col gap-2" aria-label="Parts">
         {parts.map((part, i) => (

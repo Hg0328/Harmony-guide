@@ -25,6 +25,7 @@ export function HarmonyApp() {
   const [tab, setTab] = useState<SourceTab>("library");
   const [songId, setSongId] = useState<string | null>(null);
   const [upload, setUpload] = useState<UploadStatus | null>(null);
+  const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [singers, setSingers] = useState(2);
   const [preset, setPreset] = useState<ThreeVoicePreset>("below");
   const [ranges, setRanges] = useState<RangeInput[]>(() =>
@@ -74,7 +75,7 @@ export function HarmonyApp() {
 
       <main className="flex flex-col gap-6" id="main">
         {step === "source" && (
-          <SourceStep tab={tab} onTab={setTab} songId={songId} onSong={setSongId} upload={upload} onUpload={setUpload} />
+          <SourceStep tab={tab} onTab={setTab} songId={songId} onSong={setSongId} upload={upload} onUpload={setUpload} onFile={setUploadFile} />
         )}
         {step === "singers" && <SingerCountStep value={singers} onChange={setSingers} />}
         {step === "preset" && <PresetStep value={preset} onChange={setPreset} />}
@@ -85,6 +86,7 @@ export function HarmonyApp() {
             singers={singers}
             preset={preset}
             ranges={guideRanges}
+            backingFile={tab === "upload" ? uploadFile : null}
             onBack={() => setStep(steps[steps.length - 2])}
           />
         )}

@@ -35,3 +35,7 @@
 
 - Server route `src/app/api/extract/`: needs upload size and storage decisions that are still 확인 필요.
 - ML pitch models (for example CREPE): adds a dependency and model download; no evidence in the repository that it is needed.
+
+## Addendum (2026-12-03): repeated same-pitch notes
+
+The YIN window (512 samples at 11025 Hz, about 46 ms) is longer than a short re-articulation gap, so frames inside a 40 ms gap still report the same pitch and two notes were merged into one (8 notes instead of 14 on a synthetic Twinkle Twinkle). The segmenter now also receives a per-frame short-window RMS and treats frames below `energyDipRatio` (0.25) of the local peak as unvoiced. Same-pitch runs are bridged across a fully unvoiced gap only up to `maxUnvoicedGapSec` (0.02 s); gaps containing voiced frames still bridge up to `maxGapSec` (0.05 s). Both thresholds were tuned on synthetic signals only; behaviour on real recordings (확인 필요).

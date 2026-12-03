@@ -1,24 +1,76 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
+  --background: #f7f5f0;
+  --surface: #ffffff;
+  --foreground: #1c1b19;
+  --muted: #5f5b53;
+  --border: #dcd7cc;
+  --accent: #2f4fb3;
+  --accent-contrast: #ffffff;
+  --danger: #b42318;
+  --grid: #ece8df;
 
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
+  /* One color per singer part (lane fill + swatch). Labels always accompany
+     the colour, so colour is never the only cue. */
+  --part-1: #2f4fb3;
+  --part-2: #c2570c;
+  --part-3: #0f7a6c;
+  --part-4: #a3236b;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+    --background: #121212;
+    --surface: #1c1c1c;
+    --foreground: #ecebe8;
+    --muted: #a8a49b;
+    --border: #36342f;
+    --accent: #8ea6ff;
+    --accent-contrast: #10131f;
+    --danger: #ff8a7f;
+    --grid: #232323;
+
+    --part-1: #8ea6ff;
+    --part-2: #f5a15c;
+    --part-3: #4fd1bd;
+    --part-4: #f07ab8;
   }
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-surface: var(--surface);
+  --color-foreground: var(--foreground);
+  --color-muted: var(--muted);
+  --color-border: var(--border);
+  --color-accent: var(--accent);
+  --color-accent-contrast: var(--accent-contrast);
+  --color-danger: var(--danger);
+  --color-grid: var(--grid);
+  --color-part-1: var(--part-1);
+  --color-part-2: var(--part-2);
+  --color-part-3: var(--part-3);
+  --color-part-4: var(--part-4);
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
 }
 
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
 }

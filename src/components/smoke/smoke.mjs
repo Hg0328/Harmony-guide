@@ -59,10 +59,10 @@ async function run(browser, name, width, height) {
   await page.getByTestId("upload-error").waitFor();
   check(true, `${name}: non-audio file shows error screen`);
   await page.getByRole("button", { name: "Try another file" }).click();
-  // Audio file: extractMelody stub throws "not implemented" -> error screen with explanatory text.
+  // Undecodable audio file -> extractMelody error screen.
   await page.locator('input[type="file"]').setInputFiles({ name: "a.wav", mimeType: "audio/wav", buffer: Buffer.from("RIFF") });
   await page.getByTestId("upload-error").waitFor();
-  check((await page.getByTestId("upload-error").innerText()).includes("not implemented"), `${name}: extraction error surfaced`);
+  check((await page.getByTestId("upload-error").innerText()).length > 0, `${name}: extraction error surfaced`);
   await noOverflow("upload error");
 
   // Library flow with 3 singers.
@@ -77,7 +77,8 @@ async function run(browser, name, width, height) {
   await page.getByTestId("next").click();
 
   await page.getByTestId("piano-roll").waitFor();
-  check(await page.getByTestId("harmony-unavailable").isVisible(), `${name}: harmony stub handled with notice`);
+  check((await page.getByTestId("harmony-unavailable").count()) === 0, `${name}: no stub notice`);
+  check((await page.getByRole("button", { name: /^Mute / }).count()) === 3, `${name}: 3 singers -> 3 parts`);
   await noOverflow("guide");
   const x0 = await page.getByTestId("playhead").getAttribute("x1");
   await page.getByRole("button", { name: "Play" }).click();
@@ -94,11 +95,30 @@ async function run(browser, name, width, height) {
   await page.close();
 }
 
+async function runSingers(browser, n) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+  await page.goto(URL);
+  await page.getByLabel(/Twinkle/).check();
+  await page.getByTestId("next").click();
+  await page.getByLabel(`${n} singers`).check();
+  await page.getByTestId("next").click();
+  if (n === 3) await page.getByTestId("next").click(); // preset step (default)
+  await page.getByTestId("next").click(); // ranges step (skipped)
+  await page.getByTestId("piano-roll").waitFor();
+  check((await page.getByRole("button", { name: /^Mute / }).count()) === n, `${n} singers -> ${n} parts rendered`);
+  check(errors.length === 0, `${n} singers: no console/page errors ${errors.join(" | ")}`);
+  await page.close();
+}
+
 try {
   await waitForServer();
   const browser = await chromium.launch();
   await run(browser, "desktop-1280", 1280, 800);
   await run(browser, "mobile-375", 375, 812);
+  for (const n of [2, 3, 4]) await runSingers(browser, n);
   await browser.close();
   console.log("smoke passed");
 } catch (e) {

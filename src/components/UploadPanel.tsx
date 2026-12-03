@@ -18,9 +18,6 @@ const STEPS: Array<{ state: UploadStatus["state"]; label: string }> = [
 
 function friendlyError(e: unknown): string {
   const raw = e instanceof Error ? e.message : String(e);
-  if (raw.toLowerCase().includes("not implemented")) {
-    return "Melody extraction is not available in this build yet (extractMelody is not implemented). Choose a song from the library instead.";
-  }
   return `Melody extraction failed: ${raw}`;
 }
 

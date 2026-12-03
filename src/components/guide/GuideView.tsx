@@ -17,7 +17,6 @@ interface Props {
 
 type Computed =
   | { kind: "ok"; result: HarmonyResult }
-  | { kind: "unavailable"; parts: HarmonyPart[] }
   | { kind: "error"; message: string; parts: HarmonyPart[] };
 
 function melodyOnly(melody: Melody): HarmonyPart[] {
@@ -35,9 +34,6 @@ function compute(melody: Melody, singers: number, preset: ThreeVoicePreset, rang
     return { kind: "ok", result };
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
-    if (message.toLowerCase().includes("not implemented")) {
-      return { kind: "unavailable", parts: melodyOnly(melody) };
-    }
     return { kind: "error", message, parts: melodyOnly(melody) };
   }
 }
@@ -88,12 +84,6 @@ export function GuideView({ melody, singers, preset, ranges, onBack }: Props) {
 
       {computed.kind === "ok" && (
         <p className="text-sm text-zinc-600 dark:text-zinc-400">Detected key: {computed.result.key}</p>
-      )}
-      {computed.kind === "unavailable" && (
-        <p role="status" data-testid="harmony-unavailable" className="rounded-md border border-amber-600 bg-amber-50 p-3 text-sm text-amber-950 dark:bg-amber-950 dark:text-amber-100">
-          The harmony engine is not available in this build yet, so only the melody line is shown and played. Harmony
-          parts for {singers} singers will appear here once the engine is connected.
-        </p>
       )}
       {computed.kind === "error" && (
         <p role="alert" className="rounded-md border border-red-700 bg-red-50 p-3 text-sm text-red-900 dark:bg-red-950 dark:text-red-100">

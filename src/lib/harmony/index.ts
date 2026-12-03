@@ -1,9 +1,7 @@
 import type { HarmonyRequest, HarmonyResult } from "@/lib/types";
 
-/** Owned by feat/harmony-engine. Stub returns melody only. */
+/** Owned by feat/harmony-engine. Stub until the engine lands. */
 export function harmonize(req: HarmonyRequest): HarmonyResult {
-  return {
-    key: req.melody.key ?? "C major",
-    parts: [{ role: "melody", label: "Singer 1 – Melody", notes: req.melody.notes }],
-  };
+  void req;
+  throw new Error("not implemented");
 }

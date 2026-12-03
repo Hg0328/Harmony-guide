@@ -1,6 +1,6 @@
 /**
- * Shared contract between the three workstreams. Changing this file requires
- * a PR to main that all branches rebase onto (see docs/ARCHITECTURE.md).
+ * The only contract shared by the three parallel workstreams.
+ * Changing this file requires a separate PR to main (see docs/ARCHITECTURE.md).
  */
 
 /** One sung note. Times in seconds from song start; pitch as MIDI number (60 = C4). */
@@ -19,25 +19,47 @@ export interface Melody {
   source: "library" | "upload";
   /** Tonic + mode, e.g. "G major". Undefined until detected. */
   key?: string;
+  /** Key-detection confidence, 0..1 (approximate). */
+  keyConfidence?: number;
+  /** Estimated or declared tempo in beats per minute (approximate). */
   bpm?: number;
   notes: Note[];
 }
 
-export type VoiceRole = "melody" | "third-above" | "third-below" | "sixth-below" | "fifth-below" | "bass";
+export type VoiceRole =
+  | "melody"
+  | "third-above"
+  | "third-below"
+  | "sixth-below"
+  | "fifth-below"
+  | "bass";
 
 export interface HarmonyPart {
   role: VoiceRole;
-  /** Display label, e.g. "Singer 2 – 3rd above". */
+  /** Display label, e.g. "Singer 2 – 3rd below". */
   label: string;
   notes: Note[];
 }
 
+/**
+ * Voice layout for three singers.
+ * - "below"  = 3rd below + 5th below (default)
+ * - "around" = 3rd above + 3rd below
+ * (3rd above + 6th below is not offered: it doubles the same pitch class an octave apart.)
+ */
+export type ThreeVoicePreset = "below" | "around";
+
 export interface HarmonyRequest {
   melody: Melody;
-  /** Number of people singing together (>= 2). Singer 1 always takes the melody. */
+  /** Number of people singing together (2..4). Singer 1 always takes the melody. */
   singers: number;
-  /** Optional comfortable range per singer as [lowMidi, highMidi]. */
-  ranges?: Array<[number, number]>;
+  /**
+   * Comfortable range per singer as [lowMidi, highMidi].
+   * Index 0 is the melody singer; null means no range specified.
+   */
+  ranges?: Array<[number, number] | null>;
+  /** Only used when singers === 3. Defaults to "below". */
+  threeVoicePreset?: ThreeVoicePreset;
 }
 
 export interface HarmonyResult {

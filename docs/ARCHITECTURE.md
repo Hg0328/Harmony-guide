@@ -1,33 +1,49 @@
 # Harmony Guide – Architecture
 
-Purpose: help 2+ people singing together find harmony parts. The user either picks a song from a built-in library or uploads an audio file; the site extracts the melody, generates one harmony line per extra singer, and plays/shows each part as a guide.
+Purpose: help 2–4 people singing together get a harmony part per singer. The user picks a song from a built-in library or uploads an audio file, chooses the number of singers, and receives a guide for each part.
 
-Stack (from `package.json`, 2026-12-03): Next.js 16.5.0 (App Router), React 19.3.1, TypeScript, Tailwind 4.3.3, `tonal` for music theory, Vitest for tests.
+## Installed versions
+
+From `package-lock.json` (2026-12-03):
+
+| Package | Version |
+|---|---|
+| next | 16.5.0 |
+| react / react-dom | 19.3.1 |
+| typescript | 5.9.3 |
+| tailwindcss / @tailwindcss/turbopack | 4.3.3 |
+| tonal | 6.19.1 |
+| vitest | 5.1.2 |
+| vite-tsconfig-paths | 6.1.1 |
+| eslint | 10.16.0 |
 
 ## Data flow
 
 ```
 [Song library]  ─┐
-                 ├─> Melody (src/lib/types.ts) ─> harmonize() ─> HarmonyResult ─> Guide UI (piano roll + per-part playback)
-[Audio upload] ──┘   (via /api/extract or in-browser pitch detection)
+                 ├─> Melody (src/lib/types.ts) ─> harmonize() ─> HarmonyResult ─> Guide screen
+[Audio upload] ──┘   (extractMelody())            (piano roll + per-part playback)
 ```
 
-`src/lib/types.ts` is the only shared contract. Each workstream codes against it and owns its own folders.
+`src/lib/types.ts` is the only shared contract. `harmonize()` and `extractMelody()` are stubs that throw `"not implemented"` until their branches land.
 
-## Workstreams (three parallel sessions)
+## Folder ownership
 
-| Branch | Owns | Delivers |
-|---|---|---|
-| `feat/ui` | `src/app/**` (pages, layout), `src/components/**`, `src/data/songs/**` | App shell, song picker with a small seed library (public-domain songs only), singer-count selector, upload form UI, harmony guide view (piano roll, mute/solo per part, Web Audio playback). Uses `harmonize()` and `extractMelody()` stubs until the others merge. |
-| `feat/audio` | `src/lib/audio/**`, `src/app/api/extract/**` | `extractMelody(file): Promise<Melody>` – upload handling, decode, monophonic pitch tracking, note segmentation, key/BPM estimate. Decide in-browser vs. server extraction and record it in `docs/adr/`. |
-| `feat/harmony-engine` | `src/lib/harmony/**`, `.github/workflows/**`, `vercel.json` | `harmonize(req: HarmonyRequest): HarmonyResult` – key detection, diatonic 3rd/6th/5th harmonies, voice assignment by singer count and range. Unit tests. CI (lint, typecheck, test, build) and deploy config. |
+| Branch | Owned folders |
+|---|---|
+| feat/ui | `src/app/**` (excluding `api`), `src/components/**`, `src/data/songs/**` |
+| feat/audio | `src/lib/audio/**`, `src/app/api/extract/**`, `docs/adr/**` |
+| feat/harmony-engine | `src/lib/harmony/**`, `vercel.json` |
 
-Rules:
-- Do not edit another workstream's folders. If you need a change in `src/lib/types.ts`, open a small PR to `main` first.
-- Open a PR to `main` when your branch builds and tests pass; rebase on `main` before merging.
-- Copyrighted songs are never bundled in `src/data/songs`; user uploads are processed, not redistributed.
+## Rules
+
+- Do not edit another branch's folders.
+- Changes to `src/lib/types.ts` go to `main` as a separate PR.
+- Copyrighted songs are never bundled. Only public-domain songs go in `src/data/songs`.
+- Gate before every push: `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`. CI (`.github/workflows/ci.yml`) runs the same steps on every pull request and on pushes to `main`.
 
 ## Open items (확인 필요)
+
 - Hosting target and plan limits: 확인 필요
-- Storage for uploaded files (none vs. temporary blob storage): 확인 필요
-- Max upload size / duration: 확인 필요
+- Whether uploaded files are stored: 확인 필요
+- Maximum upload size and duration: 확인 필요

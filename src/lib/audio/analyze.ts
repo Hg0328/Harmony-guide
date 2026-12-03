@@ -45,7 +45,17 @@ export async function analyzeSamples(
   const frameSec = hop / sr;
   // Frame i analyses [i*hop, i*hop + window); its centre is half a window later.
   const offsetSec = ANALYSIS.windowSize / 2 / sr;
-  const notes = segmentNotes(smooth, frameSec, offsetSec);
+  // Short-window RMS per frame, centred like the pitch frame, to expose gaps between repeated notes.
+  const energy = new Float64Array(frameCount);
+  const half = hop / 2;
+  for (let i = 0; i < frameCount; i++) {
+    const c = i * hop + ANALYSIS.windowSize / 2;
+    let sum = 0;
+    let n = 0;
+    for (let k = Math.max(0, Math.floor(c - half)); k < Math.min(x.length, Math.floor(c + half)); k++, n++) sum += x[k] * x[k];
+    energy[i] = n > 0 ? Math.sqrt(sum / n) : 0;
+  }
+  const notes = segmentNotes(smooth, frameSec, offsetSec, energy);
   onProgress?.(1);
 
   const key = estimateKey(notes);

@@ -1,0 +1,37 @@
+# ADR 0001: Melody extraction runs in the browser
+
+- Status: Proposed
+- Date: 2026-12-03
+- Branch: feat/audio
+
+## Context
+
+`extractMelody(file, onProgress?)` must turn an uploaded audio file into a `Melody` (`src/lib/types.ts`). `docs/ARCHITECTURE.md` (2026-12-03) lists hosting target, plan limits, whether uploads are stored, and maximum upload size/duration as 확인 필요.
+
+## Decision
+
+1. Process entirely in the browser. No server upload, no storage, no `src/app/api/extract/` route.
+2. Pipeline: decode (`OfflineAudioContext.decodeAudioData`, resampled to 22050 Hz) -> mono average -> box-average decimation to about 11025 Hz -> YIN pitch tracking with a CMND voicing threshold and an RMS gate -> median smoothing over voiced frames -> segmentation into MIDI notes (minimum note length, merge of same-pitch runs across short gaps).
+3. Key: Krumhansl-Schmuckler on a duration-weighted pitch-class histogram. `keyConfidence` is the best Pearson correlation clamped to 0..1. BPM: inter-onset-interval voting folded into 70..160. Both are approximations and must be presented as such.
+4. Run analysis in a Web Worker. If the Worker cannot be created or fails, fall back to chunked processing on the main thread that yields to the event loop between chunks. Progress is reported as 0..1 (decode takes the first 0.1).
+5. Errors are thrown as `AudioError` with a `code` (`FILE_EMPTY`, `FILE_TOO_LARGE`, `DURATION_TOO_LONG`, `DECODE_FAILED`, `NO_MELODY_FOUND`, `UNSUPPORTED_ENVIRONMENT`).
+
+## Reasons
+
+- Storage of uploaded files is an open item (확인 필요); processing locally avoids needing an answer and avoids sending user audio to a server.
+- Hosting plan limits are 확인 필요, so a design that depends on server request size or execution time cannot be validated yet.
+- `decodeAudioData` and `Worker` are standard browser APIs; no new dependency is added (`package.json` unchanged).
+
+## Consequences
+
+- Analysis time and memory depend on the user's device; no measurement has been taken (확인 필요).
+- Decoding happens on the main thread because `AudioContext` is unavailable inside workers; only the DSP runs in the worker.
+- Supported codecs depend on the browser's decoder.
+- YIN assumes a monophonic source. Polyphonic or accompanied recordings give unreliable notes. No vocal separation is attempted.
+- `MAX_FILE_BYTES` (20 MiB) and `MAX_DURATION_SEC` (300 s) in `src/lib/audio/constants.ts` are temporary values pending owner confirmation (확인 필요).
+- Analysis parameters (voicing threshold 0.15, window 512, hop 128, minimum note 0.08 s) are implementation choices verified only against synthetic signals in `src/lib/audio/audio.test.ts`; behaviour on real recordings is 확인 필요.
+
+## Alternatives not chosen
+
+- Server route `src/app/api/extract/`: needs upload size and storage decisions that are still 확인 필요.
+- ML pitch models (for example CREPE): adds a dependency and model download; no evidence in the repository that it is needed.

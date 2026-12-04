@@ -39,3 +39,15 @@
 ## Addendum (2026-12-03): repeated same-pitch notes
 
 The YIN window (512 samples at 11025 Hz, about 46 ms) is longer than a short re-articulation gap, so frames inside a 40 ms gap still report the same pitch and two notes were merged into one (8 notes instead of 14 on a synthetic Twinkle Twinkle). The segmenter now also receives a per-frame short-window RMS and treats frames below `energyDipRatio` (0.25) of the local peak as unvoiced. Same-pitch runs are bridged across a fully unvoiced gap only up to `maxUnvoicedGapSec` (0.02 s); gaps containing voiced frames still bridge up to `maxGapSec` (0.05 s). Both thresholds were tuned on synthetic signals only; behaviour on real recordings (확인 필요).
+
+## Addendum (2026-12-04): Basic Pitch for recordings with accompaniment
+
+YIN assumes one dominant pitch per frame. On a synthetic vocal plus chord-pad mix, the share of melody time tracked with the correct pitch was 98% without accompaniment and 0% once the accompaniment reached 0.3x the melody level (local Vitest run, synthetic signal).
+
+`extractMelody` now tries Spotify Basic Pitch (`@spotify/basic-pitch` 1.0.1, Apache-2.0, polyphonic note transcription) first, on TensorFlow.js in the browser (WebGL backend, CPU as fallback):
+
+- The model files (`model.json`, one weight shard, about 0.9 MB) are served from `public/models/basic-pitch/`. TensorFlow.js and the model are loaded lazily via dynamic import, so they are fetched only when a file is uploaded.
+- `melodyLine.ts` reduces the overlapping transcribed notes to one line: notes inside MIDI 48–84, best score per 10 ms from amplitude, a bonus for continuing the same note and a penalty for large jumps. Same-pitch runs closer than 0.03 s are joined.
+- If the model cannot load or run, or yields no notes, the previous YIN path runs unchanged.
+
+Measured on synthetic signals only (headless Chromium, WebGL, 2026-12-04): on the same mix, the melody line had the correct pitch for 99% of the time at accompaniment levels 0 and 0.6, but 74% at 0.3 and at 1.0 (sustained chord tones sometimes win over the vocal). Accuracy on real songs is 확인 필요. Processing takes about 13 s for 7.5 s of audio in headless Chromium; time for long songs on user devices is 확인 필요.

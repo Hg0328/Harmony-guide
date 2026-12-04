@@ -1,5 +1,9 @@
 import type { Melody } from "@/lib/types";
 import { analyzeSamples, type Analysis } from "./analyze";
+import { transcribePoly, BASIC_PITCH_SAMPLE_RATE } from "./basicPitch";
+import { estimateBpm } from "./bpm";
+import { estimateKey } from "./key";
+import { pickMelodyLine } from "./melodyLine";
 import { DECODE_SAMPLE_RATE, MAX_DURATION_SEC, MAX_FILE_BYTES } from "./constants";
 import { AudioError } from "./errors";
 import { toMono } from "./pitch";
@@ -82,12 +86,26 @@ export async function extractMelody(
 
   const report = (p: number) =>
     onProgress?.(DECODE_SHARE + (1 - DECODE_SHARE) * Math.min(1, Math.max(0, p)));
-  let analysis: Analysis;
-  try {
-    analysis = await analyzeInWorker(mono, sampleRate, report);
-  } catch {
-    // Fallback: chunked processing on the main thread, yielding between chunks.
-    analysis = await analyzeSamples(mono, sampleRate, { onProgress: report, yieldEvery: 256 });
+  let analysis: Analysis | null = null;
+  // Preferred: Basic Pitch (handles accompaniment). Falls back to YIN if the model cannot run.
+  if (sampleRate === BASIC_PITCH_SAMPLE_RATE) {
+    try {
+      const notes = pickMelodyLine(await transcribePoly(mono, report));
+      if (notes.length > 0) {
+        const key = estimateKey(notes);
+        analysis = { notes, key: key?.key, keyConfidence: key?.confidence, bpm: estimateBpm(notes) };
+      }
+    } catch {
+      analysis = null;
+    }
+  }
+  if (!analysis) {
+    try {
+      analysis = await analyzeInWorker(mono, sampleRate, report);
+    } catch {
+      // Fallback: chunked processing on the main thread, yielding between chunks.
+      analysis = await analyzeSamples(mono, sampleRate, { onProgress: report, yieldEvery: 256 });
+    }
   }
   if (analysis.notes.length === 0) {
     throw new AudioError("NO_MELODY_FOUND", "멜로디를 찾지 못했습니다.");

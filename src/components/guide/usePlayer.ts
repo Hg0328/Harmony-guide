@@ -3,10 +3,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { HarmonyPart } from "@/lib/types";
 import { midiToFreq, partGain, totalDuration, type MixState } from "./playerMath";
+import { FORMANTS, vowelFor } from "./voice";
+
+export type Timbre = "voice" | "tone";
+
+const FORMANT_GAINS = [1, 0.5, 0.25] as const;
+const FORMANT_BANDWIDTH_HZ = [80, 100, 120] as const;
 
 interface Voice {
   osc: OscillatorNode;
   env: GainNode;
+  /** Vibrato oscillator and formant nodes for the "voice" timbre. */
+  vib?: OscillatorNode;
+  nodes?: AudioNode[];
 }
 
 /** Original uploaded audio played behind the synthesized parts. `null` = off. */
@@ -30,6 +39,7 @@ export function usePlayer(
   mix: MixState,
   tempo: number,
   backing: BackingTrack | null = null,
+  timbre: Timbre = "voice",
 ) {
   const [playing, setPlaying] = useState(false);
   const [position, setPosition] = useState(0);
@@ -50,6 +60,7 @@ export function usePlayer(
   const backingSrcRef = useRef<AudioBufferSourceNode | null>(null);
   const backingGainRef = useRef<GainNode | null>(null);
   const backingRef = useRef(backing);
+  const timbreRef = useRef(timbre);
   const [backingError, setBackingError] = useState<string | null>(null);
 
   // Decode the uploaded file once per file, so Play can start it in sync with the parts.
@@ -102,8 +113,15 @@ export function usePlayer(
       } catch {
         /* already stopped */
       }
+      try {
+        v.vib?.stop();
+      } catch {
+        /* already stopped */
+      }
       v.osc.disconnect();
       v.env.disconnect();
+      v.vib?.disconnect();
+      v.nodes?.forEach((n) => n.disconnect());
     }
     voicesRef.current = [];
     try {
@@ -172,18 +190,46 @@ export function usePlayer(
           const on = t0 + (s - fromSec) / speed;
           const off = t0 + (end - fromSec) / speed;
           const osc = ctx.createOscillator();
-          osc.type = "triangle";
-          osc.frequency.value = midiToFreq(n.midi);
+          const freq = midiToFreq(n.midi);
+          osc.frequency.value = freq;
           const env = ctx.createGain();
           const rel = Math.min(0.04, (off - on) / 2);
+          let peak = 0.18;
+          if (timbreRef.current === "voice") {
+            // Sawtooth source through three parallel band-pass "formant" filters, with light vibrato.
+            osc.type = "sawtooth";
+            peak = 0.3;
+            const vib = ctx.createOscillator();
+            vib.frequency.value = 5.2;
+            const vibDepth = ctx.createGain();
+            vibDepth.gain.value = freq * 0.008;
+            vib.connect(vibDepth).connect(osc.frequency);
+            vib.start(on);
+            vib.stop(off + 0.02);
+            const nodes: AudioNode[] = [vibDepth];
+            FORMANTS[vowelFor(n.lyric)].forEach((f, k) => {
+              const bp = ctx.createBiquadFilter();
+              bp.type = "bandpass";
+              bp.frequency.value = f;
+              bp.Q.value = f / FORMANT_BANDWIDTH_HZ[k];
+              const fg = ctx.createGain();
+              fg.gain.value = FORMANT_GAINS[k];
+              osc.connect(bp).connect(fg).connect(env);
+              nodes.push(bp, fg);
+            });
+            voicesRef.current.push({ osc, env, vib, nodes });
+          } else {
+            osc.type = "triangle";
+            osc.connect(env);
+            voicesRef.current.push({ osc, env });
+          }
           env.gain.setValueAtTime(0, on);
-          env.gain.linearRampToValueAtTime(0.18, on + 0.01);
-          env.gain.setValueAtTime(0.18, Math.max(on + 0.01, off - rel));
+          env.gain.linearRampToValueAtTime(peak, on + 0.01);
+          env.gain.setValueAtTime(peak, Math.max(on + 0.01, off - rel));
           env.gain.linearRampToValueAtTime(0, off);
-          osc.connect(env).connect(pg);
+          env.connect(pg);
           osc.start(on);
           osc.stop(off + 0.02);
-          voicesRef.current.push({ osc, env });
         }
       });
 
@@ -224,6 +270,13 @@ export function usePlayer(
     },
     [start, duration],
   );
+
+  // Timbre change while playing: restart from the current position.
+  useEffect(() => {
+    if (timbreRef.current === timbre) return;
+    timbreRef.current = timbre;
+    if (playingRef.current) void start(posRef.current);
+  }, [timbre, start]);
 
   // Tempo change while playing: restart from the current position at the new speed.
   useEffect(() => {

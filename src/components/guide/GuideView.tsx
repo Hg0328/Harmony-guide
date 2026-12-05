@@ -5,7 +5,8 @@ import { harmonize } from "@/lib/harmony";
 import type { HarmonyPart, HarmonyResult, Melody, ThreeVoicePreset } from "@/lib/types";
 import { PART_COLORS, PianoRoll } from "./PianoRoll";
 import { partGain, type MixState } from "./playerMath";
-import { usePlayer } from "./usePlayer";
+import { usePlayer, type Timbre } from "./usePlayer";
+import { applyLyricsToParts, splitLyrics } from "./voice";
 
 interface Props {
   melody: Melody;
@@ -42,7 +43,11 @@ function compute(melody: Melody, singers: number, preset: ThreeVoicePreset, rang
 
 export function GuideView({ melody, singers, preset, ranges, backingFile = null, onBack }: Props) {
   const computed = useMemo(() => compute(melody, singers, preset, ranges), [melody, singers, preset, ranges]);
-  const parts = computed.kind === "ok" ? computed.result.parts : computed.parts;
+  const baseParts = computed.kind === "ok" ? computed.result.parts : computed.parts;
+  const [lyricsText, setLyricsText] = useState("");
+  const [timbre, setTimbre] = useState<Timbre>("voice");
+  const syllables = useMemo(() => splitLyrics(lyricsText), [lyricsText]);
+  const parts = useMemo(() => applyLyricsToParts(baseParts, melody, syllables), [baseParts, melody, syllables]);
 
   const [tempo, setTempo] = useState(1);
   const [muted, setMuted] = useState<ReadonlySet<number>>(new Set());
@@ -57,7 +62,7 @@ export function GuideView({ melody, singers, preset, ranges, backingFile = null,
     [backingFile, backingOn, backingVol, tempo],
   );
   // Keep the file decoded even while the toggle is off or the tempo is changed.
-  const player = usePlayer(parts, mix, tempo, backing ?? (backingFile ? { file: backingFile, volume: 0 } : null));
+  const player = usePlayer(parts, mix, tempo, backing ?? (backingFile ? { file: backingFile, volume: 0 } : null), timbre);
   const uid = useId();
 
   const silent = useMemo(() => {
@@ -181,6 +186,41 @@ export function GuideView({ melody, singers, preset, ranges, backingFile = null,
           )}
         </fieldset>
       )}
+
+      <fieldset className="flex flex-col gap-3 rounded-md border border-zinc-300 p-3 dark:border-zinc-700" data-testid="voice-options">
+        <legend className="px-1 text-sm font-medium">Sound and lyrics</legend>
+        <label className="flex items-center gap-2 text-sm">
+          Sound
+          <select
+            value={timbre}
+            onChange={(e) => setTimbre(e.target.value as Timbre)}
+            className="min-h-11 rounded-md border border-zinc-400 bg-transparent px-2 dark:border-zinc-600"
+            data-testid="timbre"
+          >
+            <option value="voice" className="text-black">
+              Voice (sung vowels)
+            </option>
+            <option value="tone" className="text-black">
+              Tone (plain synth)
+            </option>
+          </select>
+        </label>
+        <label className="flex flex-col gap-1 text-sm">
+          Lyrics (optional) – one syllable per melody note, in order
+          <textarea
+            value={lyricsText}
+            onChange={(e) => setLyricsText(e.target.value)}
+            rows={3}
+            placeholder="반짝 반짝 작은 별 / Twin-kle twin-kle lit-tle star"
+            className="rounded-md border border-zinc-400 bg-transparent p-2 dark:border-zinc-600"
+            data-testid="lyrics"
+          />
+        </label>
+        <p className="text-sm text-zinc-600 dark:text-zinc-400">
+          The voice sings the vowel of each syllable (a, e, i, o, u); consonants are not pronounced.
+          {syllables.length > 0 && ` ${syllables.length} syllables for ${melody.notes.length} notes.`}
+        </p>
+      </fieldset>
 
       <ul className="flex flex-col gap-2" aria-label="Parts">
         {parts.map((part, i) => (

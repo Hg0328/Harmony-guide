@@ -42,6 +42,8 @@ const KS_PROFILE: Record<Mode, readonly number[]> = {
   minor: [6.33, 2.68, 3.52, 5.38, 2.6, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17],
 };
 
+const TONIC_HINT_BONUS = 0.15;
+
 function pc(midi: number): number {
   return ((Math.round(midi) % 12) + 12) % 12;
 }
@@ -65,8 +67,10 @@ function correlation(a: readonly number[], b: readonly number[]): number {
  * Duration-weighted Krumhansl–Schmuckler key detection.
  * Ties resolve to the first candidate in order (major before minor, tonic 0..11).
  * Empty input yields C major.
+ * `tonicHint` (a pitch class, typically the final note) adds a small bonus to keys with that tonic, which
+ * separates relative major/minor keys when the melody uses few pitch classes.
  */
-export function detectKey(notes: readonly Note[]): ParsedKey {
+export function detectKey(notes: readonly Note[], tonicHint?: number): ParsedKey {
   const hist = new Array<number>(12).fill(0);
   for (const n of notes) {
     const w = Number.isFinite(n.durationSec) && n.durationSec > 0 ? n.durationSec : 0;
@@ -80,7 +84,7 @@ export function detectKey(notes: readonly Note[]): ParsedKey {
   for (const mode of ["major", "minor"] as const) {
     for (let tonic = 0; tonic < 12; tonic++) {
       const rotated = KS_PROFILE[mode].map((_, i) => KS_PROFILE[mode][(i - tonic + 12) % 12]);
-      const score = correlation(hist, rotated);
+      const score = correlation(hist, rotated) + (tonicHint === tonic ? TONIC_HINT_BONUS : 0);
       if (score > bestScore + 1e-12) {
         bestScore = score;
         best = { tonic, mode };

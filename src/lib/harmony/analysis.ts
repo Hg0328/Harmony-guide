@@ -12,12 +12,18 @@ export interface Metrics {
   strongNonChordTone: number;
   strongDissonant: number;
   outOfRange: number;
+  /** Melody notes outside singer 1's range (reported through `lead` in the result, not a harmony error). */
+  leadOutOfRange: number;
+  /** Events where the voice right under the melody is an octave or more away. */
+  wideGaps: number;
   crossing: number;
   unison: number;
   parallel5: number;
   parallel8: number;
   hidden: number;
   leapsSixthOrMore: number;
+  /** Allowed exceptions: 6th leaps by the voice under the melody that close a gap of an octave or more. */
+  gapClosingLeaps: number;
   rhythmMismatch: number;
   details: string[];
 }
@@ -25,8 +31,8 @@ export interface Metrics {
 /** Independent re-measurement of a harmonizer result (does not reuse the engine's own checks). */
 export function measure(out: HarmonizeOutput, melodyNotes: readonly Note[], bpm: number, keyName: string): Metrics {
   const m: Metrics = {
-    outOfKey: 0, strongBeats: 0, strongNonChordTone: 0, strongDissonant: 0, outOfRange: 0,
-    crossing: 0, unison: 0, parallel5: 0, parallel8: 0, hidden: 0, leapsSixthOrMore: 0, rhythmMismatch: 0, details: [],
+    outOfKey: 0, strongBeats: 0, strongNonChordTone: 0, strongDissonant: 0, outOfRange: 0, leadOutOfRange: 0, wideGaps: 0,
+    crossing: 0, unison: 0, parallel5: 0, parallel8: 0, hidden: 0, leapsSixthOrMore: 0, gapClosingLeaps: 0, rhythmMismatch: 0, details: [],
   };
   const key = parseKey(keyName) ?? detectKey(melodyNotes as Note[]);
   const scale = new Set((SCALES[key.mode] as readonly number[]).map((x) => (x + key.tonic) % 12));
@@ -55,7 +61,10 @@ export function measure(out: HarmonizeOutput, melodyNotes: readonly Note[], bpm:
     p.notes.forEach((x, i) => {
       if (!scale.has(pc(x.midi))) { m.outOfKey++; m.details.push(`outOfKey part${pi + 1}@${i}`); }
       const [lo, hi] = out.ranges[pi];
-      if (x.midi < lo || x.midi > hi) { m.outOfRange++; m.details.push(`range part${pi + 1}@${i}:${x.midi}`); }
+      if (x.midi < lo || x.midi > hi) {
+        if (pi === 0) m.leadOutOfRange++;
+        else { m.outOfRange++; m.details.push(`range part${pi + 1}@${i}:${x.midi}`); }
+      }
       const src = melodyNotes[i];
       if (x.startSec !== src.startSec || x.durationSec !== src.durationSec || x.lyric !== src.lyric) m.rhythmMismatch++;
     });
@@ -76,8 +85,17 @@ export function measure(out: HarmonizeOutput, melodyNotes: readonly Note[], bpm:
         }
       });
     }
+    let nearestBelow = Infinity;
+    for (let k = 1; k < parts.length; k++) {
+      const g = parts[0].notes[i].midi - parts[k].notes[i].midi;
+      if (g > 0 && g < nearestBelow) nearestBelow = g;
+    }
+    if (nearestBelow >= 12 && nearestBelow !== Infinity) m.wideGaps++;
     // vertical order: expected from roles (above parts first, melody, then the rest in listed order)
-    const above = parts.map((p, k) => (p.role === "third-above" ? k : -1)).filter((k) => k >= 0);
+    const above = parts
+      .map((p, k) => (p.role === "third-above" ? k : -1))
+      .filter((k) => k >= 0)
+      .sort((x, y) => Number(parts[y].label.includes("5th above")) - Number(parts[x].label.includes("5th above")));
     const below = parts.map((p, k) => (p.role !== "third-above" && k !== 0 ? k : -1)).filter((k) => k >= 0);
     const order = [...above, 0, ...below];
     for (let k = 0; k + 1 < order.length; k++) {
@@ -102,7 +120,22 @@ export function measure(out: HarmonizeOutput, melodyNotes: readonly Note[], bpm:
   }
   parts.slice(1).forEach((p, k) => {
     for (let i = 1; i < n; i++) {
-      if (Math.abs(p.notes[i].midi - p.notes[i - 1].midi) >= 8) { m.leapsSixthOrMore++; m.details.push(`leap part${k + 2}@${i}`); }
+      const leap = Math.abs(p.notes[i].midi - p.notes[i - 1].midi);
+      if (leap < 8) continue;
+      // exception: a 6th by the voice nearest below the melody when staying put would leave an octave-wide gap
+      const mCur = parts[0].notes[i].midi;
+      const stayGap = mCur - p.notes[i - 1].midi;
+      const newGap = mCur - p.notes[i].midi;
+      const nearest = parts.slice(1).every((q) => {
+        const g = mCur - q.notes[i].midi;
+        return g <= 0 || g >= newGap;
+      });
+      const closes = stayGap >= 12 && newGap > 0 && newGap < 12;
+      if (leap <= 9 && nearest && closes) m.gapClosingLeaps++;
+      else {
+        m.leapsSixthOrMore++;
+        m.details.push(`leap part${k + 2}@${i}`);
+      }
     }
   });
   return m;

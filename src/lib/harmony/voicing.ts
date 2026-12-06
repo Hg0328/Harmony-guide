@@ -3,7 +3,7 @@
  * The melody is fixed; every harmony part picks one chord tone per melody note.
  */
 
-export type Slot = "near-above" | "near-below" | "far-below" | "bass";
+export type Slot = "near-above" | "far-above" | "near-below" | "far-below" | "bass";
 
 export interface VoicePart {
   slot: Slot;
@@ -23,6 +23,12 @@ export interface VoicingResult {
   pitches: number[][];
   /** Number of notes that had to leave the requested range (no chord tone inside it). */
   rangeFallbacks: number;
+  /** Event indices where the strict vertical ordering could not be kept. */
+  relaxedEvents: number[];
+  /** Event indices where some part is outside its range. */
+  rangeEvents: number[];
+  /** Leaps of a 6th (8-9 semitones) allowed because they close a gap of an octave or more under the melody. */
+  leapRelaxations: number;
 }
 
 const HARD = 1000;
@@ -47,6 +53,10 @@ function positionCost(slot: Slot, d: number): number {
       if (d === 5) return 1;
       if (d === 7) return 1.5;
       return 1.5 + 0.4 * Math.min(Math.abs(d - 3.5), 14);
+    case "far-above":
+      if (d >= 7 && d <= 9) return 0;
+      if (d === 10 || d === 11 || d === 5 || d === 6) return 1;
+      return 1 + 0.5 * Math.min(Math.abs(d - 8), 14);
     case "bass":
       return 0;
   }
@@ -87,7 +97,20 @@ function pairCost(a0: number, b0: number, a1: number, b1: number): number {
 interface State {
   p: number[]; // harmony part pitches (part order)
   cost: number;
+  relaxed: boolean;
+  /** Index of the harmony part nearest below the melody (-1 if none) and its distance below it. */
+  nb: number;
+  gap: number;
 }
+
+/** A gap of an octave or more between the melody and the voice right below it is penalised. */
+const WIDE_GAP = 12;
+const WIDE_GAP_COST = 6;
+/**
+ * Cost of a 6th leap by the voice nearest below the melody when staying put would leave an octave-wide gap
+ * (otherwise leaps of 8+ semitones are forbidden).
+ */
+const GAP_CLOSING_LEAP_COST = 10;
 
 export function voiceParts(
   events: readonly VoicingEvent[],
@@ -95,12 +118,16 @@ export function voiceParts(
 ): VoicingResult {
   const nP = parts.length;
   const nE = events.length;
-  if (nP === 0 || nE === 0) return { pitches: parts.map(() => []), rangeFallbacks: 0 };
+  if (nP === 0 || nE === 0) {
+    return { pitches: parts.map(() => []), rangeFallbacks: 0, relaxedEvents: [], rangeEvents: [], leapRelaxations: 0 };
+  }
 
   // Vertical order, top to bottom: parts above melody, melody (-1), then below parts in listed order.
-  const above = parts.map((p, i) => (p.slot === "near-above" ? i : -1)).filter((i) => i >= 0);
-  const below = parts.map((p, i) => (p.slot !== "near-above" ? i : -1)).filter((i) => i >= 0);
-  const order = [...above, -1, ...below];
+  const isAbove = (slot: Slot): boolean => slot === "near-above" || slot === "far-above";
+  const aboveFar = parts.map((p, i) => (p.slot === "far-above" ? i : -1)).filter((i) => i >= 0);
+  const aboveNear = parts.map((p, i) => (p.slot === "near-above" ? i : -1)).filter((i) => i >= 0);
+  const below = parts.map((p, i) => (!isAbove(p.slot) ? i : -1)).filter((i) => i >= 0);
+  const order = [...aboveFar, ...aboveNear, -1, ...below];
 
   let fallbacks = 0;
   const layers: State[][] = [];
@@ -147,7 +174,17 @@ export function voiceParts(
             cost += pc === ev.root ? 0 : pc === ev.third ? 1.5 : 3.5;
           }
         }
-        states.push({ p: cur.slice(), cost });
+        let nb = -1;
+        let gap = Infinity;
+        for (let i = 0; i < nP; i++) {
+          const g = ev.melody - cur[i];
+          if (g > 0 && g < gap) {
+            gap = g;
+            nb = i;
+          }
+        }
+        if (nb >= 0 && gap >= WIDE_GAP) cost += WIDE_GAP_COST + 0.5 * (gap - WIDE_GAP);
+        states.push({ p: cur.slice(), cost, relaxed: false, nb, gap });
         return;
       }
       const v = order[pos];
@@ -166,7 +203,7 @@ export function voiceParts(
     if (states.length === 0) {
       // Ordering impossible with chord tones: relax ordering by taking the best per-part candidates.
       const p = cands.map((c) => c[0].m);
-      states.push({ p, cost: HARD * 2 });
+      states.push({ p, cost: HARD * 2, relaxed: true, nb: -1, gap: Infinity });
     }
     states.sort((a, b) => a.cost - b.cost);
     if (states.length > 500) states.length = 500;
@@ -191,7 +228,13 @@ export function voiceParts(
         if (t >= bestCost) continue;
         const sp = prev[i].p;
         const sc = cur[j].p;
-        for (let k = 0; k < nP; k++) t += leapCost(sc[k] - sp[k]);
+        for (let k = 0; k < nP; k++) {
+          const d = sc[k] - sp[k];
+          const a = Math.abs(d);
+          if (a >= 8 && a <= 9 && cur[j].nb === k && mCur - sp[k] >= WIDE_GAP && mCur - sc[k] > 0 && mCur - sc[k] < WIDE_GAP) {
+            t += GAP_CLOSING_LEAP_COST;
+          } else t += leapCost(d);
+        }
         if (t >= bestCost) continue;
         for (let k = 0; k < nP; k++) {
           t += pairCost(mPrev, sp[k], mCur, sc[k]);
@@ -214,16 +257,27 @@ export function voiceParts(
   const last = best[nE - 1];
   for (let i = 1; i < last.length; i++) if (last[i] < last[j]) j = i;
   const pitches: number[][] = parts.map(() => new Array<number>(nE).fill(0));
+  const relaxedEvents: number[] = [];
   for (let e = nE - 1; e >= 0; e--) {
     const st = layers[e][j];
     for (let k = 0; k < nP; k++) pitches[k][e] = st.p[k];
+    if (st.relaxed) relaxedEvents.push(e);
     j = back[e][j];
   }
-  for (let k = 0; k < nP; k++) {
-    for (let e = 0; e < nE; e++) {
+  relaxedEvents.reverse();
+  const rangeEvents: number[] = [];
+  let leapRelaxations = 0;
+  for (let e = 0; e < nE; e++) {
+    let bad = false;
+    for (let k = 0; k < nP; k++) {
       const [lo, hi] = parts[k].range;
-      if (pitches[k][e] < lo || pitches[k][e] > hi) fallbacks++;
+      if (pitches[k][e] < lo || pitches[k][e] > hi) {
+        fallbacks++;
+        bad = true;
+      }
+      if (e > 0 && Math.abs(pitches[k][e] - pitches[k][e - 1]) >= 8) leapRelaxations++;
     }
+    if (bad) rangeEvents.push(e);
   }
-  return { pitches, rangeFallbacks: fallbacks };
+  return { pitches, rangeFallbacks: fallbacks, relaxedEvents, rangeEvents, leapRelaxations };
 }

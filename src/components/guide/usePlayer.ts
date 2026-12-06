@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { HarmonyPart } from "@/lib/types";
 import { midiToFreq, panFor, partGain, totalDuration, type MixState } from "./playerMath";
-import { activeLoop, computePlayhead, countInSeconds, type Loop } from "./playback";
+import { activeLoop, computePlayhead, countInSeconds, createSegmentScheduler, segmentEnd, type Loop, type Segment } from "./playback";
 import { instrumentBuffer } from "./instruments";
 import { FORMANTS, vowelFor } from "./voice";
 
@@ -24,7 +24,13 @@ interface Voice {
   /** Vibrato oscillator and formant nodes for the "voice" timbre. */
   vib?: OscillatorNode;
   nodes?: AudioNode[];
+  /** Audio-context time after which this voice is silent and can be released. */
+  until?: number;
 }
+
+/** How far ahead (real seconds) the next loop iteration is queued in the audio graph. */
+const LOOKAHEAD_SEC = 1.5;
+const PUMP_MS = 100;
 
 /** Original uploaded audio played behind the synthesized parts. `null` = off. */
 export interface BackingTrack {
@@ -76,7 +82,8 @@ export function usePlayer(
   const mixRef = useRef(mix);
   const backingBufRef = useRef<AudioBuffer | null>(null);
   const backingFileRef = useRef<Blob | null>(null);
-  const backingSrcRef = useRef<AudioBufferSourceNode | null>(null);
+  const backingSrcsRef = useRef<AudioBufferSourceNode[]>([]);
+  const pumpRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const backingGainRef = useRef<GainNode | null>(null);
   const backingRef = useRef(backing);
   const timbreRef = useRef(timbre);
@@ -128,6 +135,8 @@ export function usePlayer(
 
   const teardown = useCallback(() => {
     cancelAnimationFrame(rafRef.current);
+    if (pumpRef.current !== null) clearInterval(pumpRef.current);
+    pumpRef.current = null;
     for (const v of voicesRef.current) {
       try {
         v.osc.stop();
@@ -145,14 +154,16 @@ export function usePlayer(
       v.nodes?.forEach((n) => n.disconnect());
     }
     voicesRef.current = [];
-    try {
-      backingSrcRef.current?.stop();
-    } catch {
-      /* already stopped */
+    for (const b of backingSrcsRef.current) {
+      try {
+        b.stop();
+      } catch {
+        /* already stopped */
+      }
+      b.disconnect();
     }
-    backingSrcRef.current?.disconnect();
+    backingSrcsRef.current = [];
     backingGainRef.current?.disconnect();
-    backingSrcRef.current = null;
     backingGainRef.current = null;
     partGainsRef.current.forEach((g) => g.disconnect());
     partGainsRef.current = [];
@@ -171,8 +182,6 @@ export function usePlayer(
     },
     [teardown],
   );
-
-  const startRef = useRef<(from: number, countIn: boolean) => Promise<void>>(async () => {});
 
   const start = useCallback(
     async (fromSec: number, countIn = false) => {
@@ -209,20 +218,15 @@ export function usePlayer(
       // playbackRate would shift its pitch against the synthesized parts.
       const buf = backingBufRef.current;
       const bk = backingRef.current;
-      if (buf && bk && speed === 1 && fromSec < buf.duration) {
-        const g = ctx.createGain();
-        g.gain.value = bk.volume;
-        g.connect(ctx.destination);
-        const src = ctx.createBufferSource();
-        src.buffer = buf;
-        src.connect(g);
-        src.start(t0, fromSec);
-        if (lp) src.stop(t0 + (lp.end - fromSec) / speed);
-        backingSrcRef.current = src;
-        backingGainRef.current = g;
+      let backingGain: GainNode | null = null;
+      if (buf && bk && speed === 1) {
+        backingGain = ctx.createGain();
+        backingGain.gain.value = bk.volume;
+        backingGain.connect(ctx.destination);
+        backingGainRef.current = backingGain;
       }
 
-      parts.forEach((part, i) => {
+      const partGains = parts.map((_, i) => {
         const pg = ctx.createGain();
         pg.gain.value = partGain(i, mixRef.current) * (extrasRef.current.volumes?.[i] ?? 1);
         const isAcc = i === extrasRef.current.accompanimentIndex;
@@ -231,77 +235,119 @@ export function usePlayer(
         pan.pan.value = isAcc ? 0 : panFor(i, melodicCount);
         pg.connect(pan).connect(ctx.destination);
         partGainsRef.current.push(pg);
-        const partTimbre = timbreForPart(timbreRef.current, i);
-        for (const n of part.notes) {
-          const fullEnd = n.startSec + n.durationSec;
-          if (fullEnd <= fromSec) continue;
-          if (lp && n.startSec >= lp.end) continue;
-          const end = lp ? Math.min(fullEnd, lp.end) : fullEnd;
-          const s = Math.max(n.startSec, fromSec);
-          const on = t0 + (s - fromSec) / speed;
-          const off = t0 + (end - fromSec) / speed;
-          const inst = isAcc && partTimbre !== "guitar" ? "piano" : partTimbre;
-          if (inst === "piano" || inst === "guitar") {
-            // Pre-rendered plucked/struck note; held until the note ends, then a short release.
-            const buf = instrumentBuffer(ctx, inst, n.midi, n.durationSec);
-            const offset = Math.max(0, fromSec - n.startSec);
-            if (offset >= buf.duration) continue;
-            const src = ctx.createBufferSource();
-            src.buffer = buf;
-            const env = ctx.createGain();
-            const release = inst === "piano" ? 0.25 : 0.35;
-            env.gain.setValueAtTime(1, on);
-            env.gain.setValueAtTime(1, Math.max(on, off));
-            env.gain.linearRampToValueAtTime(0, off + release);
-            src.connect(env).connect(pg);
-            src.start(on, offset);
-            src.stop(off + release + 0.02);
-            voicesRef.current.push({ osc: src, env });
-            continue;
-          }
-          const osc = ctx.createOscillator();
-          const freq = midiToFreq(n.midi);
-          osc.frequency.value = freq;
-          const env = ctx.createGain();
-          const rel = Math.min(0.04, (off - on) / 2);
-          let peak = 0.18;
-          if (partTimbre === "voice") {
-            // Sawtooth source through three parallel band-pass "formant" filters, with light vibrato.
-            osc.type = "sawtooth";
-            peak = 0.3;
-            const vib = ctx.createOscillator();
-            vib.frequency.value = 5.2;
-            const vibDepth = ctx.createGain();
-            vibDepth.gain.value = freq * 0.008;
-            vib.connect(vibDepth).connect(osc.frequency);
-            vib.start(on);
-            vib.stop(off + 0.02);
-            const nodes: AudioNode[] = [vibDepth];
-            FORMANTS[vowelFor(n.lyric)].forEach((f, k) => {
-              const bp = ctx.createBiquadFilter();
-              bp.type = "bandpass";
-              bp.frequency.value = f;
-              bp.Q.value = f / FORMANT_BANDWIDTH_HZ[k];
-              const fg = ctx.createGain();
-              fg.gain.value = FORMANT_GAINS[k];
-              osc.connect(bp).connect(fg).connect(env);
-              nodes.push(bp, fg);
-            });
-            voicesRef.current.push({ osc, env, vib, nodes });
-          } else {
-            osc.type = "triangle";
-            osc.connect(env);
-            voicesRef.current.push({ osc, env });
-          }
-          env.gain.setValueAtTime(0, on);
-          env.gain.linearRampToValueAtTime(peak, on + 0.01);
-          env.gain.setValueAtTime(peak, Math.max(on + 0.01, off - rel));
-          env.gain.linearRampToValueAtTime(0, off);
-          env.connect(pg);
-          osc.start(on);
-          osc.stop(off + 0.02);
-        }
+        return pg;
       });
+
+      // Schedules one stretch of the song [songStart, songEnd) at audio time seg.at. Loop iterations are queued
+      // ahead of time by the scheduler below, so audio never restarts at the loop boundary.
+      const scheduleSegment = (seg: Segment) => {
+        const { songStart: fromS, songEnd: endS, at: tS } = seg;
+        const segEnd = segmentEnd(seg, speed);
+        if (buf && bk && backingGain && fromS < buf.duration) {
+          const src = ctx.createBufferSource();
+          src.buffer = buf;
+          src.connect(backingGain);
+          src.start(tS, fromS);
+          src.stop(Math.min(segEnd, tS + (buf.duration - fromS)));
+          backingSrcsRef.current.push(src);
+        }
+        parts.forEach((part, i) => {
+          const pg = partGains[i];
+          const isAcc = i === extrasRef.current.accompanimentIndex;
+          const partTimbre = timbreForPart(timbreRef.current, i);
+          for (const n of part.notes) {
+            const fullEnd = n.startSec + n.durationSec;
+            if (fullEnd <= fromS) continue;
+            if (n.startSec >= endS) continue;
+            const end = Math.min(fullEnd, endS);
+            const s = Math.max(n.startSec, fromS);
+            const on = tS + (s - fromS) / speed;
+            const off = tS + (end - fromS) / speed;
+            const inst = isAcc && partTimbre !== "guitar" ? "piano" : partTimbre;
+            if (inst === "piano" || inst === "guitar") {
+              // Pre-rendered plucked/struck note; held until the note ends, then a short release.
+              const ibuf = instrumentBuffer(ctx, inst, n.midi, n.durationSec);
+              const offset = Math.max(0, fromS - n.startSec);
+              if (offset >= ibuf.duration) continue;
+              const src = ctx.createBufferSource();
+              src.buffer = ibuf;
+              const env = ctx.createGain();
+              const release = inst === "piano" ? 0.25 : 0.35;
+              env.gain.setValueAtTime(1, on);
+              env.gain.setValueAtTime(1, Math.max(on, off));
+              env.gain.linearRampToValueAtTime(0, off + release);
+              src.connect(env).connect(pg);
+              src.start(on, offset);
+              src.stop(off + release + 0.02);
+              voicesRef.current.push({ osc: src, env, until: off + release + 0.05 });
+              continue;
+            }
+            const osc = ctx.createOscillator();
+            const freq = midiToFreq(n.midi);
+            osc.frequency.value = freq;
+            const env = ctx.createGain();
+            const rel = Math.min(0.04, (off - on) / 2);
+            let peak = 0.18;
+            const until = off + 0.05;
+            if (partTimbre === "voice") {
+              // Sawtooth source through three parallel band-pass "formant" filters, with light vibrato.
+              osc.type = "sawtooth";
+              peak = 0.3;
+              const vib = ctx.createOscillator();
+              vib.frequency.value = 5.2;
+              const vibDepth = ctx.createGain();
+              vibDepth.gain.value = freq * 0.008;
+              vib.connect(vibDepth).connect(osc.frequency);
+              vib.start(on);
+              vib.stop(off + 0.02);
+              const nodes: AudioNode[] = [vibDepth];
+              FORMANTS[vowelFor(n.lyric)].forEach((f, k) => {
+                const bp = ctx.createBiquadFilter();
+                bp.type = "bandpass";
+                bp.frequency.value = f;
+                bp.Q.value = f / FORMANT_BANDWIDTH_HZ[k];
+                const fg = ctx.createGain();
+                fg.gain.value = FORMANT_GAINS[k];
+                osc.connect(bp).connect(fg).connect(env);
+                nodes.push(bp, fg);
+              });
+              voicesRef.current.push({ osc, env, vib, nodes, until });
+            } else {
+              osc.type = "triangle";
+              osc.connect(env);
+              voicesRef.current.push({ osc, env, until });
+            }
+            env.gain.setValueAtTime(0, on);
+            env.gain.linearRampToValueAtTime(peak, on + 0.01);
+            env.gain.setValueAtTime(peak, Math.max(on + 0.01, off - rel));
+            env.gain.linearRampToValueAtTime(0, off);
+            env.connect(pg);
+            osc.start(on);
+            osc.stop(off + 0.02);
+          }
+        });
+      };
+
+      // Release finished voices so a long loop session does not accumulate nodes.
+      const releaseFinished = (now: number) => {
+        voicesRef.current = voicesRef.current.filter((v) => {
+          if (v.until === undefined || v.until > now) return true;
+          v.osc.disconnect();
+          v.env.disconnect();
+          v.vib?.disconnect();
+          v.nodes?.forEach((nd) => nd.disconnect());
+          return false;
+        });
+      };
+
+      const scheduler = createSegmentScheduler({ from: fromSec, loop: lp, duration, speed, t0 }, LOOKAHEAD_SEC, scheduleSegment);
+      scheduler.pump(ctx.currentTime);
+      if (lp) {
+        pumpRef.current = setInterval(() => {
+          scheduler.pump(ctx.currentTime);
+          releaseFinished(ctx.currentTime);
+        }, PUMP_MS);
+      }
 
       playingRef.current = true;
       setPlaying(true);
@@ -317,10 +363,6 @@ export function usePlayer(
           countInBeats: beats,
           beatSongSec,
         });
-        if (head.phase === "wrap") {
-          void startRef.current(head.position, false);
-          return;
-        }
         posRef.current = head.position;
         setPosition(head.position);
         setCountInBeat(head.countInBeat);
@@ -334,9 +376,6 @@ export function usePlayer(
     },
     [parts, duration, teardown, stopInternal],
   );
-  useEffect(() => {
-    startRef.current = start;
-  }, [start]);
 
   const play = useCallback(() => {
     const lp = activeLoop(extrasRef.current.loop ?? null, 0);

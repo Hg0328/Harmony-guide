@@ -62,15 +62,14 @@ export function HarmonyApp() {
         <p className="text-base text-zinc-700 dark:text-zinc-300">곡을 고르면 가수마다 부를 화음 파트를 만들어 줘요.</p>
       </header>
 
-      {/* Step indicator: plain elements (no list markup), so no environment can add a second number. */}
+      {/* Step indicator: an ordered list with list-style off; the number is printed exactly once, by hand. */}
       <nav aria-label="진행 단계" data-testid="steps">
-        <div className="flex flex-wrap gap-2">
+        <ol className="m-0 flex list-none flex-wrap gap-2 p-0">
           {STEPS.map((s, i) => (
-            <span
+            <li
               key={s}
               aria-current={s === step ? "step" : undefined}
-              aria-label={`${STEPS.length}단계 중 ${i + 1}단계 ${LABELS[s]}${s === step ? ", 현재" : i < idx ? ", 완료" : ""}`}
-              className={`rounded-full border px-3 py-1 text-base ${
+              className={`list-none rounded-full border px-3 py-1 text-base ${
                 s === step
                   ? "border-blue-700 bg-blue-50 font-semibold text-blue-950 dark:bg-blue-950 dark:text-blue-100"
                   : i < idx
@@ -78,12 +77,11 @@ export function HarmonyApp() {
                     : "border-zinc-400 text-zinc-700 dark:border-zinc-600 dark:text-zinc-300"
               }`}
             >
-              <span aria-hidden="true">
-                {i + 1} {LABELS[s]}
-              </span>
-            </span>
+              {i + 1} {LABELS[s]}
+              {s === step ? <span className="sr-only"> (현재 단계)</span> : i < idx ? <span className="sr-only"> (완료)</span> : null}
+            </li>
           ))}
-        </div>
+        </ol>
         <p className="mt-2 text-base text-zinc-800 dark:text-zinc-200" data-testid="step-guidance">
           {GUIDANCE[step]}
         </p>

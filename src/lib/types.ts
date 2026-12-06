@@ -29,6 +29,7 @@ export interface Melody {
 export type VoiceRole =
   | "melody"
   | "third-above"
+  | "fifth-above"
   | "third-below"
   | "sixth-below"
   | "fifth-below"
@@ -45,6 +46,7 @@ export interface HarmonyPart {
  * Voice layout for three singers.
  * - "below"  = 3rd below + 5th below (default)
  * - "around" = 3rd above + 3rd below
+ * The engine may also fall back to an "above" layout (3rd above + 5th above) when the ranges require it.
  * (3rd above + 6th below is not offered: it doubles the same pitch class an octave apart.)
  */
 export type ThreeVoicePreset = "below" | "around";

@@ -61,3 +61,36 @@ describe("quantizeToMeasures", () => {
     expect(quantizeToMeasures(notes, BPM)).toEqual(a);
   });
 });
+
+describe("other meters", () => {
+  const six = { numerator: 6, denominator: 8 };
+  const three = { numerator: 3, denominator: 4 };
+  // eighth = 0.25 s at bpm 120 (quarter 0.5 s)
+  const e = (eighths: number, len: number, midi: number): Note => ({ startSec: eighths * 0.25, durationSec: len * 0.25, midi });
+
+  it("lays 6/8 measures out as 12 ticks and keeps dotted quarters on the beat", () => {
+    const m = quantizeToMeasures([e(0, 3, 60), e(3, 3, 62), e(6, 3, 64), e(9, 3, 65)], BPM, 0, six);
+    expect(m).toHaveLength(2);
+    expect(m.every((x) => total(x) === 12)).toBe(true);
+    expect(m[0].events.map((x) => x.ticks)).toEqual([6, 6]);
+  });
+
+  it("does not let a 6/8 quarter cross the middle of the bar (it is split and tied)", () => {
+    const m = quantizeToMeasures([e(1, 2, 60), e(3, 3, 62)], BPM, 0, six);
+    expect(m.every((x) => total(x) === 12)).toBe(true);
+    const first = m[0].events.filter((x) => x.midi === 60 || x.midi === null);
+    expect(first.every((x) => x.ticks <= 6)).toBe(true);
+  });
+
+  it("lays 3/4 measures out as 12 ticks", () => {
+    const m = quantizeToMeasures([q(0, 1, 60), q(1, 1, 62), q(2, 1, 64), q(3, 3, 65)], BPM, 0, three);
+    expect(m).toHaveLength(2);
+    expect(m.every((x) => total(x) === 12)).toBe(true);
+  });
+
+  it("keeps 4/4 output unchanged", () => {
+    const notes = [q(0, 1, 60), q(1, 2, 62), q(3, 1, 64), q(4, 4, 65)];
+    expect(quantizeToMeasures(notes, BPM, 0)).toEqual(quantizeToMeasures(notes, BPM, 0, { numerator: 4, denominator: 4 }));
+    expect(TICKS_PER_MEASURE).toBe(16);
+  });
+});

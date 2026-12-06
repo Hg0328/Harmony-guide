@@ -42,6 +42,8 @@ const KS_PROFILE: Record<Mode, readonly number[]> = {
   minor: [6.33, 2.68, 3.52, 5.38, 2.6, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17],
 };
 
+const TONIC_HINT_BONUS = 0.15;
+
 function pc(midi: number): number {
   return ((Math.round(midi) % 12) + 12) % 12;
 }
@@ -65,8 +67,10 @@ function correlation(a: readonly number[], b: readonly number[]): number {
  * Duration-weighted Krumhansl–Schmuckler key detection.
  * Ties resolve to the first candidate in order (major before minor, tonic 0..11).
  * Empty input yields C major.
+ * `tonicHint` (a pitch class, typically the final note) adds a small bonus to keys with that tonic, which
+ * separates relative major/minor keys when the melody uses few pitch classes.
  */
-export function detectKey(notes: readonly Note[]): ParsedKey {
+export function detectKey(notes: readonly Note[], tonicHint?: number): ParsedKey {
   const hist = new Array<number>(12).fill(0);
   for (const n of notes) {
     const w = Number.isFinite(n.durationSec) && n.durationSec > 0 ? n.durationSec : 0;
@@ -80,7 +84,7 @@ export function detectKey(notes: readonly Note[]): ParsedKey {
   for (const mode of ["major", "minor"] as const) {
     for (let tonic = 0; tonic < 12; tonic++) {
       const rotated = KS_PROFILE[mode].map((_, i) => KS_PROFILE[mode][(i - tonic + 12) % 12]);
-      const score = correlation(hist, rotated);
+      const score = correlation(hist, rotated) + (tonicHint === tonic ? TONIC_HINT_BONUS : 0);
       if (score > bestScore + 1e-12) {
         bestScore = score;
         best = { tonic, mode };
@@ -89,40 +93,3 @@ export function detectKey(notes: readonly Note[]): ParsedKey {
   }
   return best;
 }
-
-/** Absolute diatonic step index (7 per octave, step 0 = tonic nearest C4) -> MIDI pitch. */
-export function stepToMidi(key: ParsedKey, step: number): number {
-  const oct = Math.floor(step / 7);
-  const deg = step - oct * 7;
-  return 60 + key.tonic + 12 * oct + SCALES[key.mode][deg];
-}
-
-/**
- * MIDI pitch -> diatonic step index. Scale tones map exactly. Chromatic tones map to the
- * nearest scale tone; on a tie, the one nearer the previous step (else the lower).
- */
-export function midiToStep(key: ParsedKey, midi: number, prevStep?: number): number {
-  const rel = Math.round(midi) - 60 - key.tonic;
-  const oct = Math.floor(rel / 12);
-  const r = rel - 12 * oct;
-  const scale = SCALES[key.mode];
-  let deg = 0;
-  for (let i = 0; i < 7; i++) if (scale[i] <= r) deg = i;
-  const lower = oct * 7 + deg;
-  if (scale[deg] === r) return lower;
-  const upper = lower + 1;
-  const dLow = r - scale[deg];
-  const dUp = stepToMidi(key, upper) - 60 - key.tonic - rel;
-  if (dLow < dUp) return lower;
-  if (dUp < dLow) return upper;
-  if (prevStep !== undefined && Math.abs(prevStep - upper) < Math.abs(prevStep - lower)) return upper;
-  return lower;
-}
-
-/** Triads (scale degrees 0..6) for I, IV, V, vi, in priority order. */
-export const CHORDS: ReadonlyArray<{ root: number; tones: readonly number[] }> = [
-  { root: 0, tones: [0, 2, 4] },
-  { root: 3, tones: [3, 5, 0] },
-  { root: 4, tones: [4, 6, 1] },
-  { root: 5, tones: [5, 0, 2] },
-];

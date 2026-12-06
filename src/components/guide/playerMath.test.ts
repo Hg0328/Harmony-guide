@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { midiToFreq, midiToName, partGain, pitchRange, totalDuration, PRACTICE_BACKING_GAIN } from "./playerMath";
+import { midiToFreq, midiToName, partGain, pitchRange, totalDuration, PRACTICE_BACKING_GAIN, TIMBRE_MAKEUP_DB, timbreMakeup } from "./playerMath";
 
 const none = new Set<number>();
 
@@ -39,5 +39,62 @@ describe("playerMath", () => {
     expect(totalDuration(parts)).toBe(3);
     expect(pitchRange(parts, 0)).toEqual([60, 67]);
     expect(pitchRange([], 2)).toEqual([60, 72]);
+  });
+});
+
+import { activeNoteIndex, mixForMode, panFor, partGain as gain2 } from "./playerMath";
+
+describe("play modes", () => {
+  const manual = { muted: new Set<number>(), solo: new Set<number>() };
+  const gains = (m: ReturnType<typeof mixForMode>, n: number) => Array.from({ length: n }, (_, i) => gain2(i, m));
+  it("all / melody / mine / melody+mine / focus", () => {
+    expect(gains(mixForMode("all", 2, 4, manual), 4)).toEqual([1, 1, 1, 1]);
+    expect(gains(mixForMode("melody", 2, 4, manual), 4)).toEqual([1, 0, 0, 0]);
+    expect(gains(mixForMode("mine", 2, 4, manual), 4)).toEqual([0, 0, 1, 0]);
+    expect(gains(mixForMode("melody+mine", 2, 4, manual), 4)).toEqual([1, 0, 1, 0]);
+    expect(gains(mixForMode("focus", 2, 4, manual), 4)).toEqual([0.25, 0.25, 1, 0.25]);
+  });
+  it("manual mute applies on top of a mode, manual solo wins over it", () => {
+    expect(gains(mixForMode("all", 0, 3, { muted: new Set([1]), solo: new Set() }), 3)).toEqual([1, 0, 1]);
+    expect(gains(mixForMode("melody", 0, 3, { muted: new Set(), solo: new Set([2]) }), 3)).toEqual([0, 0, 1]);
+  });
+  it("finds the sounding note and pans voices apart", () => {
+    const notes = [
+      { startSec: 0, durationSec: 1 },
+      { startSec: 1, durationSec: 0.5 },
+    ];
+    expect([activeNoteIndex(notes, 0), activeNoteIndex(notes, 0.99), activeNoteIndex(notes, 1), activeNoteIndex(notes, 1.5), activeNoteIndex(notes, -1)]).toEqual([0, 0, 1, -1, -1]);
+    const pans = [0, 1, 2].map((i) => panFor(i, 3));
+    expect(new Set(pans).size).toBe(3);
+  });
+});
+
+describe("timbreMakeup", () => {
+  it("lifts the synthesized voices and trims the instruments toward a common level", () => {
+    expect(timbreMakeup("choir")).toBeGreaterThan(1);
+    expect(timbreMakeup("solfege")).toBeGreaterThan(1);
+    expect(timbreMakeup("piano")).toBeLessThan(1);
+    expect(timbreMakeup("tone")).toBeLessThan(1);
+    expect(20 * Math.log10(timbreMakeup("choir"))).toBeCloseTo(TIMBRE_MAKEUP_DB.choir);
+  });
+});
+
+describe("accompanimentGain", () => {
+  it("is silent at 0, the reference at 70% and +6 dB at 100%", async () => {
+    const { accompanimentGain, ACCOMPANIMENT_GAIN_AT_70 } = await import("./playerMath");
+    expect(accompanimentGain(0)).toBe(0);
+    expect(accompanimentGain(0.7)).toBeCloseTo(ACCOMPANIMENT_GAIN_AT_70, 9);
+    expect(20 * Math.log10(accompanimentGain(1) / accompanimentGain(0.7))).toBeCloseTo(6, 9);
+    expect(20 * Math.log10(accompanimentGain(0.5) / accompanimentGain(0.7))).toBeCloseTo(-4, 9);
+  });
+});
+
+describe("softClip", () => {
+  it("is transparent below the knee and never exceeds -1 dBFS", async () => {
+    const { softClip, OUTPUT_CEILING } = await import("./playerMath");
+    expect(softClip(0.5)).toBe(0.5);
+    expect(softClip(-0.69)).toBe(-0.69);
+    for (const x of [0.71, 0.9, 1, 3, 100]) expect(softClip(x)).toBeLessThanOrEqual(OUTPUT_CEILING + 1e-12);
+    expect(softClip(-100)).toBeCloseTo(-OUTPUT_CEILING, 6);
   });
 });

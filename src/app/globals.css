@@ -3,6 +3,12 @@
 :root {
   --background: #ffffff;
   --foreground: #171717;
+  /* Fixed colour per singer (all >= 4.5:1 on white) */
+  --part-0: #1d4ed8;
+  --part-1: #b91c1c;
+  --part-2: #15803d;
+  --part-3: #a16207;
+  --flag-bg: #fde68a;
 }
 
 @theme inline {
@@ -14,7 +20,16 @@
   :root {
     --background: #0a0a0a;
     --foreground: #ededed;
+    --part-0: #60a5fa;
+    --part-1: #f87171;
+    --part-2: #4ade80;
+    --part-3: #facc15;
+    --flag-bg: #854d0e;
   }
+}
+
+html {
+  font-size: 16px;
 }
 
 body {

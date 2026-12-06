@@ -1,0 +1,134 @@
+import type { Note } from "@/lib/types";
+import { SCALES, parseKey, detectKey } from "./theory";
+import { slotLength, type HarmonizeOutput } from "./engine";
+
+const TOL = 0.2;
+const pc = (m: number): number => ((m % 12) + 12) % 12;
+const DISSONANT = new Set([1, 2, 6, 10, 11]);
+
+export interface Metrics {
+  outOfKey: number;
+  strongBeats: number;
+  strongNonChordTone: number;
+  strongDissonant: number;
+  outOfRange: number;
+  crossing: number;
+  unison: number;
+  parallel5: number;
+  parallel8: number;
+  hidden: number;
+  leapsSixthOrMore: number;
+  rhythmMismatch: number;
+  details: string[];
+}
+
+/** Independent re-measurement of a harmonizer result (does not reuse the engine's own checks). */
+export function measure(out: HarmonizeOutput, melodyNotes: readonly Note[], bpm: number, keyName: string): Metrics {
+  const m: Metrics = {
+    outOfKey: 0, strongBeats: 0, strongNonChordTone: 0, strongDissonant: 0, outOfRange: 0,
+    crossing: 0, unison: 0, parallel5: 0, parallel8: 0, hidden: 0, leapsSixthOrMore: 0, rhythmMismatch: 0, details: [],
+  };
+  const key = parseKey(keyName) ?? detectKey(melodyNotes as Note[]);
+  const scale = new Set((SCALES[key.mode] as readonly number[]).map((x) => (x + key.tonic) % 12));
+  if (key.mode === "minor") scale.add((11 + key.tonic) % 12);
+  const beatSec = 60 / bpm;
+  const t0 = melodyNotes[0]?.startSec ?? 0;
+  const slot = slotLength(out.meter);
+  const parts = out.parts;
+  const n = melodyNotes.length;
+
+  const chordAt = (beat: number) => {
+    let c = out.chords[0];
+    for (const x of out.chords) if (x.startBeat <= beat + TOL) c = x;
+    return c;
+  };
+  const beats = melodyNotes.map((x) => (x.startSec - t0) / beatSec);
+  const strongStarts = new Set(out.chords.map((c) => c.startBeat));
+  const isStrong = (b: number): boolean => {
+    const r = b / slot;
+    if (Math.abs(r - Math.round(r)) * slot < TOL) return true;
+    for (const s of strongStarts) if (Math.abs(s - b) < TOL) return true;
+    return false;
+  };
+
+  parts.forEach((p, pi) => {
+    p.notes.forEach((x, i) => {
+      if (!scale.has(pc(x.midi))) { m.outOfKey++; m.details.push(`outOfKey part${pi + 1}@${i}`); }
+      const [lo, hi] = out.ranges[pi];
+      if (x.midi < lo || x.midi > hi) { m.outOfRange++; m.details.push(`range part${pi + 1}@${i}:${x.midi}`); }
+      const src = melodyNotes[i];
+      if (x.startSec !== src.startSec || x.durationSec !== src.durationSec || x.lyric !== src.lyric) m.rhythmMismatch++;
+    });
+  });
+
+  for (let i = 0; i < n; i++) {
+    if (isStrong(beats[i])) {
+      m.strongBeats++;
+      const c = chordAt(beats[i]);
+      parts.forEach((p, pi) => {
+        if (!c.pcs.includes(pc(p.notes[i].midi))) {
+          m.strongNonChordTone++;
+          m.details.push(`nonChord part${pi + 1}@${i}`);
+        }
+        if (pi > 0) {
+          const d = Math.abs(p.notes[i].midi - parts[0].notes[i].midi) % 12;
+          if (DISSONANT.has(d)) { m.strongDissonant++; m.details.push(`diss part${pi + 1}@${i}`); }
+        }
+      });
+    }
+    // vertical order: expected from roles (above parts first, melody, then the rest in listed order)
+    const above = parts.map((p, k) => (p.role === "third-above" ? k : -1)).filter((k) => k >= 0);
+    const below = parts.map((p, k) => (p.role !== "third-above" && k !== 0 ? k : -1)).filter((k) => k >= 0);
+    const order = [...above, 0, ...below];
+    for (let k = 0; k + 1 < order.length; k++) {
+      const hi = parts[order[k]].notes[i].midi;
+      const lo = parts[order[k + 1]].notes[i].midi;
+      if (hi === lo) { m.unison++; m.details.push(`unison @${i}`); }
+      else if (hi < lo) { m.crossing++; m.details.push(`crossing @${i}`); }
+    }
+    for (let a = 0; a < parts.length; a++) {
+      for (let b = a + 1; b < parts.length; b++) {
+        if (i === 0) continue;
+        const a0 = parts[a].notes[i - 1].midi, b0 = parts[b].notes[i - 1].midi;
+        const a1 = parts[a].notes[i].midi, b1 = parts[b].notes[i].midi;
+        if (a0 === a1 && b0 === b1) continue;
+        const ic0 = Math.abs(a0 - b0) % 12;
+        const ic1 = Math.abs(a1 - b1) % 12;
+        if (ic0 === ic1 && ic1 === 7) { m.parallel5++; m.details.push(`P5 ${a + 1}/${b + 1}@${i}`); }
+        else if (ic0 === ic1 && ic1 === 0) { m.parallel8++; m.details.push(`P8 ${a + 1}/${b + 1}@${i}`); }
+        else if ((ic1 === 0 || ic1 === 7) && Math.sign(a1 - a0) === Math.sign(b1 - b0) && a1 !== a0 && b1 !== b0) m.hidden++;
+      }
+    }
+  }
+  parts.slice(1).forEach((p, k) => {
+    for (let i = 1; i < n; i++) {
+      if (Math.abs(p.notes[i].midi - p.notes[i - 1].midi) >= 8) { m.leapsSixthOrMore++; m.details.push(`leap part${k + 2}@${i}`); }
+    }
+  });
+  return m;
+}
+
+const LETTERS = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+export const noteName = (midi: number): string => `${LETTERS[pc(midi)]}${Math.floor(midi / 12) - 1}`;
+
+/** Markdown table: one row per melody note — measure | chord | melody | harmony parts. */
+export function formatTable(out: HarmonizeOutput, melodyNotes: readonly Note[], bpm: number): string {
+  const t0 = melodyNotes[0]?.startSec ?? 0;
+  const beatSec = 60 / bpm;
+  const header = ["마디", "코드", "멜로디", ...out.parts.slice(1).map((_, i) => `파트${i + 1}`)];
+  const rows: string[][] = [];
+  melodyNotes.forEach((n, i) => {
+    const beat = (n.startSec - t0) / beatSec;
+    let c = out.chords[0];
+    for (const x of out.chords) if (x.startBeat <= beat + 0.2) c = x;
+    const first = Math.abs(c.startBeat - beat) < 0.2;
+    rows.push([
+      String(Math.floor((beat + 0.2) / ((out.meter.numerator * 4) / out.meter.denominator)) + 1),
+      first ? `${c.symbol} (${c.roman})` : "",
+      noteName(n.midi) + (n.lyric ? ` ${n.lyric}` : ""),
+      ...out.parts.slice(1).map((p) => noteName(p.notes[i].midi)),
+    ]);
+  });
+  const line = (cells: string[]): string => `| ${cells.join(" | ")} |`;
+  return [line(header), line(header.map(() => "---")), ...rows.map(line)].join("\n");
+}

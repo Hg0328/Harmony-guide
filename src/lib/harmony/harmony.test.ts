@@ -1,107 +1,101 @@
 import { describe, expect, it } from "vitest";
+import { songLibrary } from "@/data/songs";
 import type { Melody, Note } from "@/lib/types";
-import { harmonize } from "@/lib/harmony";
-import { detectKey, formatKey } from "@/lib/harmony/theory";
+import { harmonize, harmonizeWithChords, inferMeter } from "@/lib/harmony";
+import { measure, type Metrics } from "./analysis";
 
-const mk = (midis: number[]): Note[] =>
-  midis.map((midi, i) => ({ startSec: i * 0.5, durationSec: 0.5, midi }));
+const CASES: Array<{ label: string; singers: number; preset?: "below" | "around" }> = [
+  { label: "2 singers", singers: 2 },
+  { label: "3 singers (below)", singers: 3, preset: "below" },
+  { label: "3 singers (around)", singers: 3, preset: "around" },
+  { label: "4 singers", singers: 4 },
+];
 
-const melody = (midis: number[], key?: string): Melody => ({
-  id: "t",
-  title: "t",
-  source: "library",
-  key,
-  notes: mk(midis),
+const ZERO: Array<keyof Metrics> = [
+  "outOfKey",
+  "strongNonChordTone",
+  "strongDissonant",
+  "outOfRange",
+  "crossing",
+  "unison",
+  "parallel5",
+  "parallel8",
+  "leapsSixthOrMore",
+  "rhythmMismatch",
+];
+
+describe("chord-based harmonizer: 5 songs x 2/3/4 singers", () => {
+  for (const song of songLibrary) {
+    for (const c of CASES) {
+      it(`${song.title} | ${c.label}`, () => {
+        const out = harmonizeWithChords({ melody: song, singers: c.singers, threeVoicePreset: c.preset });
+        const m = measure(out, song.notes, song.bpm ?? 60, song.key ?? "C major");
+        for (const k of ZERO) expect({ metric: k, value: m[k], details: m.details.slice(0, 6) }).toEqual({ metric: k, value: 0, details: m.details.slice(0, 6) });
+        expect(m.strongBeats).toBeGreaterThan(8);
+        expect(out.parts).toHaveLength(c.singers);
+        expect(out.authenticCadence).toBe(true);
+        const last = out.chords.length - 1;
+        expect(out.chords[last].roman).toBe("I");
+        expect(out.chords[last - 1].roman).toBe("V");
+        expect(out.rangeFallbacks).toBe(0);
+      });
+    }
+  }
 });
 
-const C_MAJOR = [60, 62, 64, 65, 67, 69, 71, 72];
-
-describe("harmonize", () => {
-  it("builds a diatonic 3rd above a C major scale", () => {
-    const r = harmonize({ melody: melody(C_MAJOR, "C major"), singers: 2 });
-    expect(r.parts[1].role).toBe("third-above");
-    expect(r.parts[1].notes.map((n) => n.midi)).toEqual([64, 65, 67, 69, 71, 72, 74, 76]);
-  });
-
-  it("detects G major from a G major tune", () => {
-    const g = [67, 69, 71, 72, 74, 72, 71, 69, 67, 66, 67, 69, 67];
-    const r = harmonize({ melody: melody(g), singers: 2 });
-    expect(r.key).toBe("G major");
-    expect(formatKey(detectKey(mk(g)))).toBe("G major");
-  });
-
-  it("returns 2/3/4 parts with the expected roles and labels", () => {
-    const m = melody(C_MAJOR, "C major");
-    expect(harmonize({ melody: m, singers: 2 }).parts.map((p) => p.role)).toEqual(["melody", "third-above"]);
-    expect(harmonize({ melody: m, singers: 3 }).parts.map((p) => p.role)).toEqual([
-      "melody",
-      "third-below",
-      "fifth-below",
+describe("meter inference", () => {
+  it("finds 6/8 for Row Row Row and 4/4 for the others", () => {
+    const meters = songLibrary.map((s) => {
+      const spb = 60 / (s.bpm ?? 60);
+      const m = inferMeter(s.notes.map((n) => n.startSec / spb), s.notes.map((n) => (n.startSec + n.durationSec) / spb));
+      return `${s.id}:${m.numerator}/${m.denominator}`;
+    });
+    expect(meters).toEqual([
+      "twinkle-twinkle:4/4",
+      "ode-to-joy:4/4",
+      "frere-jacques:4/4",
+      "row-your-boat:6/8",
+      "mary-had-a-little-lamb:4/4",
     ]);
-    const four = harmonize({ melody: m, singers: 4 });
-    expect(four.parts.map((p) => p.role)).toEqual(["melody", "third-below", "fifth-below", "bass"]);
-    expect(four.parts[1].label).toBe("Singer 2 – 3rd below");
-    expect(four.parts[0].notes.map((n) => n.midi)).toEqual(C_MAJOR);
+  });
+});
+
+const mk = (midis: number[]): Note[] => midis.map((midi, i) => ({ startSec: i * 0.5, durationSec: 0.5, midi }));
+const melody = (midis: number[], key?: string): Melody => ({ id: "t", title: "t", source: "library", key, bpm: 120, notes: mk(midis) });
+
+describe("harmonize contract", () => {
+  it("returns roles per layout", () => {
+    const m = melody([60, 62, 64, 62, 60], "C major");
+    expect(harmonize({ melody: m, singers: 2 }).parts.map((p) => p.role)).toEqual(["melody", "third-below"]);
+    expect(harmonize({ melody: m, singers: 3 }).parts.map((p) => p.role)).toEqual(["melody", "third-below", "fifth-below"]);
+    expect(harmonize({ melody: m, singers: 3, threeVoicePreset: "around" }).parts.map((p) => p.role)).toEqual([
+      "melody",
+      "third-above",
+      "third-below",
+    ]);
+    expect(harmonize({ melody: m, singers: 4 }).parts.map((p) => p.role)).toEqual(["melody", "third-below", "fifth-below", "bass"]);
   });
 
-  it("uses no overlapping pitch classes in either 3-voice preset", () => {
-    const m = melody([...C_MAJOR, 66, 61, 63], "C major");
-    for (const threeVoicePreset of ["below", "around"] as const) {
-      const r = harmonize({ melody: m, singers: 3, threeVoicePreset });
-      for (let i = 0; i < m.notes.length; i++) {
-        const pcs = r.parts.map((p) => p.notes[i].midi % 12);
-        expect(new Set(pcs).size).toBe(3);
-      }
-    }
+  it("detects G major when no key is given", () => {
+    const g = [67, 69, 71, 72, 74, 72, 71, 69, 67, 66, 67, 69, 67];
+    expect(harmonize({ melody: melody(g), singers: 2 }).key).toBe("G major");
   });
 
-  it("keeps bass below the other voices on I/IV/V/vi roots", () => {
-    const r = harmonize({ melody: melody(C_MAJOR, "C major"), singers: 4 });
-    const bass = r.parts[3].notes;
-    r.parts.slice(0, 3).forEach((p) => p.notes.forEach((n, i) => expect(bass[i].midi).toBeLessThan(n.midi)));
-    bass.forEach((n) => expect([0, 5, 7, 9]).toContain(n.midi % 12));
+  it("honours user ranges and shifts the melody into singer 1's range", () => {
+    const m = melody([72, 74, 76, 74, 72], "C major");
+    const r = harmonizeWithChords({ melody: m, singers: 3, ranges: [[57, 72], [50, 66], [43, 60]] });
+    expect(r.parts[0].notes.map((n) => n.midi)).toEqual([60, 62, 64, 62, 60]); // shifted down one octave to fit 57..72
+    r.parts[1].notes.forEach((n) => expect(n.midi >= 50 && n.midi <= 66).toBe(true));
+    r.parts[2].notes.forEach((n) => expect(n.midi >= 43 && n.midi <= 60).toBe(true));
   });
 
-  it("clamps parts into the given ranges and never crosses the melody", () => {
-    const r = harmonize({
-      melody: melody(C_MAJOR.map((m) => m + 12), "C major"),
-      singers: 3,
-      threeVoicePreset: "around",
-      ranges: [[57, 72], [60, 79], null],
-    });
-    r.parts[0].notes.forEach((n) => {
-      expect(n.midi).toBeGreaterThanOrEqual(57);
-      expect(n.midi).toBeLessThanOrEqual(72);
-    });
-    r.parts[1].notes.forEach((n, i) => {
-      expect(n.midi).toBeGreaterThanOrEqual(60);
-      expect(n.midi).toBeLessThanOrEqual(79);
-      expect(n.midi).toBeGreaterThan(r.parts[0].notes[i].midi); // third-above stays above
-    });
-    r.parts[2].notes.forEach((n, i) => expect(n.midi).toBeLessThan(r.parts[0].notes[i].midi));
-  });
-
-  it("falls back to a 3rd below when 3rd above leaves the range", () => {
-    const r = harmonize({ melody: melody(C_MAJOR, "C major"), singers: 2, ranges: [null, [50, 70]] });
-    expect(r.parts[1].role).toBe("third-below");
-    r.parts[1].notes.forEach((n) => {
-      expect(n.midi).toBeGreaterThanOrEqual(50);
-      expect(n.midi).toBeLessThanOrEqual(70);
-    });
-  });
-
-  it("handles an empty melody", () => {
-    const r = harmonize({ melody: melody([]), singers: 4 });
-    expect(r.parts).toHaveLength(4);
-    r.parts.forEach((p) => expect(p.notes).toEqual([]));
-  });
-
-  it("rejects an invalid singer count", () => {
-    expect(() => harmonize({ melody: melody(C_MAJOR), singers: 5 })).toThrow(RangeError);
+  it("handles an empty melody and rejects an invalid singer count", () => {
+    expect(harmonize({ melody: melody([]), singers: 4 }).parts.map((p) => p.notes.length)).toEqual([0, 0, 0, 0]);
+    expect(() => harmonize({ melody: melody([60]), singers: 5 })).toThrow(RangeError);
   });
 
   it("is deterministic and does not mutate input", () => {
-    const req = { melody: melody([60, 61, 64, 79, 55], undefined), singers: 4 };
+    const req = { melody: melody([60, 61, 64, 79, 55]), singers: 4 };
     const snapshot = JSON.stringify(req);
     expect(harmonize(req)).toEqual(harmonize(req));
     expect(JSON.stringify(req)).toBe(snapshot);

@@ -161,6 +161,9 @@ export function envelopePoints(chain: readonly ChoirItem[], peak: number): Array
   ];
 }
 
+/** Consonants are unfiltered noise/hum, so they sit well below the vowel's nominal peak to match its real output level. */
+const CONSONANT_GAIN = 0.25;
+
 /** Formant move between two syllables (seconds). */
 export const FORMANT_GLIDE_SEC = 0.04;
 
@@ -187,7 +190,9 @@ function buildConsonant(ctx: AudioContext, dest: AudioNode, it: ChoirItem, peak:
   const out = ctx.createGain();
   out.connect(dest);
   const t = it.on;
-  const amp = peak * c.level;
+  const amp = peak * c.level * CONSONANT_GAIN;
+  // Start silent: a source that begins exactly on a sample frame would otherwise pass one sample at the default gain 1.
+  out.gain.value = 0;
   out.gain.setValueAtTime(0, t);
   out.gain.linearRampToValueAtTime(amp, t + Math.min(0.006, c.dur / 3));
   out.gain.linearRampToValueAtTime(0, t + c.dur);
@@ -307,6 +312,7 @@ export function buildChoirChain(ctx: AudioContext, dest: AudioNode, chain: reado
 
   const env = ctx.createGain();
   const pts = envelopePoints(chain, CHOIR.peak * level);
+  env.gain.value = 0; // silent until the attack (see buildConsonant)
   env.gain.setValueAtTime(pts[0][1], pts[0][0]);
   env.gain.linearRampToValueAtTime(pts[1][1], pts[1][0]);
   env.gain.setValueAtTime(pts[2][1], pts[2][0]);

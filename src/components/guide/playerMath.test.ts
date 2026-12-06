@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { midiToFreq, midiToName, partGain, pitchRange, totalDuration, PRACTICE_BACKING_GAIN } from "./playerMath";
+import { midiToFreq, midiToName, partGain, pitchRange, totalDuration, PRACTICE_BACKING_GAIN, TIMBRE_MAKEUP_DB, timbreMakeup } from "./playerMath";
 
 const none = new Set<number>();
 
@@ -66,5 +66,15 @@ describe("play modes", () => {
     expect([activeNoteIndex(notes, 0), activeNoteIndex(notes, 0.99), activeNoteIndex(notes, 1), activeNoteIndex(notes, 1.5), activeNoteIndex(notes, -1)]).toEqual([0, 0, 1, -1, -1]);
     const pans = [0, 1, 2].map((i) => panFor(i, 3));
     expect(new Set(pans).size).toBe(3);
+  });
+});
+
+describe("timbreMakeup", () => {
+  it("lifts the synthesized voices and trims the instruments toward a common level", () => {
+    expect(timbreMakeup("choir")).toBeGreaterThan(1);
+    expect(timbreMakeup("solfege")).toBeGreaterThan(1);
+    expect(timbreMakeup("piano")).toBeLessThan(1);
+    expect(timbreMakeup("tone")).toBeLessThan(1);
+    expect(20 * Math.log10(timbreMakeup("choir"))).toBeCloseTo(TIMBRE_MAKEUP_DB.choir);
   });
 });

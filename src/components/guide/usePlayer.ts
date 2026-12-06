@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { HarmonyPart } from "@/lib/types";
-import { midiToFreq, panFor, partGain, totalDuration, type MixState } from "./playerMath";
+import { midiToFreq, panFor, partGain, timbreMakeup, totalDuration, type MixState } from "./playerMath";
 import { activeLoop, computePlayhead, countInSeconds, createSegmentScheduler, segmentEnd, type Loop, type Segment } from "./playback";
 import { instrumentBuffer } from "./instruments";
 import { FORMANTS, vowelFor } from "./voice";
@@ -26,6 +26,12 @@ export type Timbre = "choir" | "solfege" | "piano" | "guitar" | "voice" | "tone"
 const MIXED: ReadonlyArray<Exclude<Timbre, "mixed">> = ["piano", "guitar", "tone", "voice"];
 export function timbreForPart(t: Timbre, index: number): Exclude<Timbre, "mixed"> {
   return t === "mixed" ? MIXED[index % MIXED.length] : t;
+}
+
+/** Make-up gain of part i for a sound setting (the accompaniment always plays piano unless guitar). */
+function makeupFor(timbre: Timbre, i: number, accompanimentIndex: number | undefined): number {
+  const t = timbreForPart(timbre, i);
+  return timbreMakeup(i === accompanimentIndex && t !== "guitar" ? "piano" : t);
 }
 
 const FORMANT_GAINS = [1, 0.5, 0.25] as const;
@@ -145,9 +151,9 @@ export function usePlayer(
     extrasRef.current = extras;
     const ctx = ctxRef.current;
     partGainsRef.current.forEach((g, i) => {
-      if (ctx) g.gain.setTargetAtTime(partGain(i, mix) * (extras.volumes?.[i] ?? 1), ctx.currentTime, 0.015);
+      if (ctx) g.gain.setTargetAtTime(partGain(i, mix) * (extras.volumes?.[i] ?? 1) * makeupFor(timbre, i, extras.accompanimentIndex), ctx.currentTime, 0.015);
     });
-  }, [mix, extras]);
+  }, [mix, extras, timbre]);
 
   const teardown = useCallback(() => {
     cancelAnimationFrame(rafRef.current);
@@ -256,7 +262,7 @@ export function usePlayer(
 
       const partGains = parts.map((_, i) => {
         const pg = ctx.createGain();
-        pg.gain.value = partGain(i, mixRef.current) * (extrasRef.current.volumes?.[i] ?? 1);
+        pg.gain.value = partGain(i, mixRef.current) * (extrasRef.current.volumes?.[i] ?? 1) * makeupFor(timbreRef.current, i, extrasRef.current.accompanimentIndex);
         const isAcc = i === extrasRef.current.accompanimentIndex;
         const melodicCount = isAcc ? parts.length - 1 : parts.length;
         const pan = ctx.createStereoPanner();

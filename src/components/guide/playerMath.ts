@@ -106,3 +106,20 @@ export function panFor(index: number, count: number): number {
   if (count === 3) return [0, -0.6, 0.6][index] ?? 0;
   return [0, -0.7, 0.7, 0][index] ?? 0;
 }
+
+/**
+ * Make-up gain (dB) per sound so that every sound setting plays at about the same loudness (measured on a full
+ * three-singer playback; see playerMath.test.ts for the target). "mixed" uses each part's own sound.
+ */
+export const TIMBRE_MAKEUP_DB: Record<"choir" | "solfege" | "piano" | "guitar" | "voice" | "tone", number> = {
+  choir: 14,
+  solfege: 13.4,
+  piano: -9,
+  guitar: 0.1,
+  voice: -0.3,
+  tone: -4.5,
+};
+
+export function timbreMakeup(t: keyof typeof TIMBRE_MAKEUP_DB): number {
+  return Math.pow(10, TIMBRE_MAKEUP_DB[t] / 20);
+}

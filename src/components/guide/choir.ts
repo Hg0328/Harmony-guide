@@ -4,12 +4,8 @@
  */
 
 export const CHOIR = {
-  /** Vowel /a/ formants (Hz): F1, F2, F3. */
-  formants: [700, 1200, 2600] as const,
   bandwidth: [80, 100, 120] as const,
   gains: [1, 0.5, 0.25] as const,
-  /** Formant scale for parts in a male range. */
-  maleFormantScale: 0.88,
   /** Parts whose median pitch is below this MIDI note are treated as male-range. */
   maleBelowMidi: 58,
   attackSec: 0.06,
@@ -33,19 +29,27 @@ export const CHOIR = {
 export type Formants = readonly [number, number, number];
 
 /**
- * Vowel formants (Hz, F1-F3) for the solfege voice, female-range base values; male-range parts are scaled down.
- * PROVISIONAL (출처 확인 필요): ㅏ is the /a/ value used for the "아~" choir; ㅗ, ㅔ and ㅣ are the rounded values of
- * the kind commonly quoted for adult voices that voice.ts already uses. They are NOT yet taken from a Korean
- * adult-speaker study; replace them here once a citable table is confirmed.
+ * Korean vowel formants (Hz, F1-F3) from Yang (1996), separately for male and female speakers. A part uses the male
+ * or the female set according to its pitch range (see `isMalePart`). Used by both the "아~" choir (ㅏ) and the
+ * solfege voice. X-SAMPA symbols in the source data: ㅏ=a, ㅔ=e, ㅗ=o, ㅣ=i.
  */
 export const KOREAN_VOWELS = {
-  ㅏ: [700, 1200, 2600],
-  ㅗ: [450, 800, 2830],
-  ㅔ: [400, 1700, 2600],
-  ㅣ: [270, 2140, 2950],
-} as const satisfies Record<string, Formants>;
-export type KoreanVowel = keyof typeof KOREAN_VOWELS;
-export const KOREAN_VOWELS_SOURCE = "확인 필요";
+  male: {
+    ㅏ: [738, 1372, 2573],
+    ㅔ: [490, 1968, 2644],
+    ㅗ: [448, 945, 2674],
+    ㅣ: [341, 2219, 3047],
+  },
+  female: {
+    ㅏ: [986, 1794, 2957],
+    ㅔ: [650, 2377, 3068],
+    ㅗ: [499, 1029, 3068],
+    ㅣ: [344, 2814, 3471],
+  },
+} as const satisfies Record<"male" | "female", Record<string, Formants>>;
+export type KoreanVowel = keyof (typeof KOREAN_VOWELS)["male"];
+export const KOREAN_VOWELS_SOURCE =
+  "R 패키지 phonTools 0.2-2.2 (CRAN, GitHub 미러 cran/phonTools) 데이터셋 y96 — Yang, B. (1996). A comparative study of American English and Korean vowels produced by male and female speakers. Journal of Phonetics, 24, 245-261. 한국어 화자 60명 평균(패키지 설명 기준), 남성·여성 따로.";
 
 /** Movable-do syllable -> sung vowel (도·솔=ㅗ, 레=ㅔ, 미·시=ㅣ, 파·라=ㅏ). Sharps use the base syllable. */
 export const SOLFEGE_VOWEL: Record<string, KoreanVowel> = { 도: "ㅗ", 레: "ㅔ", 미: "ㅣ", 파: "ㅏ", 솔: "ㅗ", 라: "ㅏ", 시: "ㅣ" };
@@ -83,8 +87,8 @@ export interface ChoirItem {
   on: number;
   off: number;
   lyric?: string;
-  /** Solfege mode: base formants of this note's vowel (default: the "아~" vowel). */
-  formants?: Formants;
+  /** Vowel of this note (default ㅏ, the "아~" choir vowel). */
+  vowel?: KoreanVowel;
   /** Solfege mode: a new syllable starts here (consonant + vowel change). */
   consonant?: Consonant;
 }
@@ -134,8 +138,8 @@ export function isMalePart(midis: readonly number[]): boolean {
   return s[Math.floor(s.length / 2)] < CHOIR.maleBelowMidi;
 }
 
-export function formantsFor(male: boolean): number[] {
-  return CHOIR.formants.map((f) => (male ? f * CHOIR.maleFormantScale : f));
+export function formantsFor(vowel: KoreanVowel, male: boolean): Formants {
+  return KOREAN_VOWELS[male ? "male" : "female"][vowel];
 }
 
 /** Vibrato depth (cents) `t` seconds after a chain starts: none for 0.3 s, then a gradual rise. */
@@ -259,18 +263,17 @@ export function buildChoirChain(ctx: AudioContext, dest: AudioNode, chain: reado
   const all: AudioNode[] = [env];
   const src = ctx.createGain();
   all.push(src);
-  const scale = male ? CHOIR.maleFormantScale : 1;
-  const base = (it: ChoirItem): Formants => it.formants ?? CHOIR.formants;
+  const base = (it: ChoirItem): Formants => formantsFor(it.vowel ?? "ㅏ", male);
   for (let k = 0; k < 3; k++) {
     const bp = ctx.createBiquadFilter();
     bp.type = "bandpass";
-    const f0 = base(chain[0])[k] * scale;
+    const f0 = base(chain[0])[k];
     bp.frequency.setValueAtTime(f0, start);
     bp.Q.setValueAtTime(f0 / CHOIR.bandwidth[k], start);
     // A vowel change inside a chain moves the formants smoothly over FORMANT_GLIDE_SEC.
     for (let i = 1; i < chain.length; i++) {
-      const fa = base(chain[i - 1])[k] * scale;
-      const fb = base(chain[i])[k] * scale;
+      const fa = base(chain[i - 1])[k];
+      const fb = base(chain[i])[k];
       if (fa === fb) continue;
       const at = chain[i].on;
       const dur = Math.min(FORMANT_GLIDE_SEC, chain[i].off - chain[i].on);

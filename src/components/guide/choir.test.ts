@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   CHOIR,
   FORMANT_GLIDE_SEC,
-  KOREAN_VOWELS,
+  KOREAN_VOWELS_SOURCE,
   consonantOfSyllable,
   envelopePoints,
   formantsFor,
@@ -18,10 +18,17 @@ import { solfege } from "./solfege";
 const item = (midi: number, on: number, off: number, lyric?: string): ChoirItem => ({ midi, on, off, lyric });
 
 describe("choir voice", () => {
-  it("uses /a/ formants near 700, 1200 and 2600 Hz, lowered for male-range parts", () => {
-    expect(formantsFor(false)).toEqual([700, 1200, 2600]);
-    const male = formantsFor(true);
-    male.forEach((f, k) => expect(f).toBeLessThan(CHOIR.formants[k]));
+  it("uses Yang (1996) Korean vowel formants, with separate male and female sets", () => {
+    expect(formantsFor("ㅏ", false)).toEqual([986, 1794, 2957]);
+    expect(formantsFor("ㅏ", true)).toEqual([738, 1372, 2573]);
+    expect(formantsFor("ㅗ", true)).toEqual([448, 945, 2674]);
+    expect(formantsFor("ㅗ", false)).toEqual([499, 1029, 3068]);
+    expect(formantsFor("ㅔ", true)).toEqual([490, 1968, 2644]);
+    expect(formantsFor("ㅣ", false)).toEqual([344, 2814, 3471]);
+    // no scaling trick: the male set is its own data, and every male F1-F3 sits below the female one
+    for (const v of ["ㅏ", "ㅔ", "ㅗ", "ㅣ"] as const) formantsFor(v, true).forEach((f, k) => expect(f).toBeLessThan(formantsFor(v, false)[k]));
+    expect(KOREAN_VOWELS_SOURCE).toContain("phonTools");
+    expect(KOREAN_VOWELS_SOURCE).toContain("Yang");
   });
 
   it("treats a part with a low median pitch as male range", () => {
@@ -66,7 +73,6 @@ describe("solfege voice", () => {
   it("sings 도·솔=ㅗ, 레=ㅔ, 미·시=ㅣ, 파·라=ㅏ", () => {
     expect(["도", "솔", "레", "미", "시", "파", "라"].map(vowelOfSyllable)).toEqual(["ㅗ", "ㅗ", "ㅔ", "ㅣ", "ㅣ", "ㅏ", "ㅏ"]);
     expect(vowelOfSyllable("파#")).toBe("ㅏ");
-    for (const v of Object.values(KOREAN_VOWELS)) expect(v).toHaveLength(3);
   });
 
   it("keeps every consonant within 20-50 ms with the right type", () => {

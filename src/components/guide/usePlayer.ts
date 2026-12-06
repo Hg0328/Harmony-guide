@@ -14,7 +14,6 @@ import {
   planChains,
   vowelOfSyllable,
   CHOIR,
-  KOREAN_VOWELS,
   type ChoirItem,
 } from "./choir";
 import { solfege } from "./solfege";
@@ -299,7 +298,7 @@ export function usePlayer(
                 lyric: n.lyric,
               };
               if (sol) {
-                item.formants = KOREAN_VOWELS[vowelOfSyllable(marks[ni].syl)];
+                item.vowel = vowelOfSyllable(marks[ni].syl);
                 // The consonant is sung where a syllable starts, not when a segment (loop) cuts into one.
                 if (marks[ni].start && n.startSec >= fromS) item.consonant = consonantOfSyllable(marks[ni].syl);
               }

@@ -4,6 +4,7 @@ import { slotLength, type HarmonizeOutput } from "./engine";
 
 const TOL = 0.2;
 const pc = (m: number): number => ((m % 12) + 12) % 12;
+const HARSH = new Set([1, 2, 6, 10, 11]);
 const DISSONANT = new Set([1, 2, 6, 10, 11]);
 
 export interface Metrics {
@@ -20,7 +21,10 @@ export interface Metrics {
   unison: number;
   parallel5: number;
   parallel8: number;
+  /** Hidden 5ths/8ves (upper voice leaps more than a tone) between the outer voices only. */
   hidden: number;
+  /** 2nd, 7th or tritone between any two harmony parts (melody excluded), at every event including weak beats. */
+  harshHarmonyPairs: number;
   leapsSixthOrMore: number;
   /** Allowed exceptions: 6th leaps by the voice under the melody that close a gap of an octave or more. */
   gapClosingLeaps: number;
@@ -32,7 +36,7 @@ export interface Metrics {
 export function measure(out: HarmonizeOutput, melodyNotes: readonly Note[], bpm: number, keyName: string): Metrics {
   const m: Metrics = {
     outOfKey: 0, strongBeats: 0, strongNonChordTone: 0, strongDissonant: 0, outOfRange: 0, leadOutOfRange: 0, wideGaps: 0,
-    crossing: 0, unison: 0, parallel5: 0, parallel8: 0, hidden: 0, leapsSixthOrMore: 0, gapClosingLeaps: 0, rhythmMismatch: 0, details: [],
+    crossing: 0, unison: 0, parallel5: 0, parallel8: 0, hidden: 0, harshHarmonyPairs: 0, leapsSixthOrMore: 0, gapClosingLeaps: 0, rhythmMismatch: 0, details: [],
   };
   const key = parseKey(keyName) ?? detectKey(melodyNotes as Note[]);
   const scale = new Set((SCALES[key.mode] as readonly number[]).map((x) => (x + key.tonic) % 12));
@@ -104,6 +108,11 @@ export function measure(out: HarmonizeOutput, melodyNotes: readonly Note[], bpm:
       if (hi === lo) { m.unison++; m.details.push(`unison @${i}`); }
       else if (hi < lo) { m.crossing++; m.details.push(`crossing @${i}`); }
     }
+    for (let a = 1; a < parts.length; a++) {
+      for (let b = a + 1; b < parts.length; b++) {
+        if (HARSH.has(Math.abs(parts[a].notes[i].midi - parts[b].notes[i].midi) % 12)) { m.harshHarmonyPairs++; m.details.push(`harsh ${a + 1}/${b + 1}@${i}`); }
+      }
+    }
     for (let a = 0; a < parts.length; a++) {
       for (let b = a + 1; b < parts.length; b++) {
         if (i === 0) continue;
@@ -114,7 +123,14 @@ export function measure(out: HarmonizeOutput, melodyNotes: readonly Note[], bpm:
         const ic1 = Math.abs(a1 - b1) % 12;
         if (ic0 === ic1 && ic1 === 7) { m.parallel5++; m.details.push(`P5 ${a + 1}/${b + 1}@${i}`); }
         else if (ic0 === ic1 && ic1 === 0) { m.parallel8++; m.details.push(`P8 ${a + 1}/${b + 1}@${i}`); }
-        else if ((ic1 === 0 || ic1 === 7) && Math.sign(a1 - a0) === Math.sign(b1 - b0) && a1 !== a0 && b1 !== b0) m.hidden++;
+        else if (
+          (ic1 === 0 || ic1 === 7) &&
+          Math.sign(a1 - a0) === Math.sign(b1 - b0) &&
+          a1 !== a0 &&
+          b1 !== b0 &&
+          ((a === order[0] && b === order[order.length - 1]) || (b === order[0] && a === order[order.length - 1])) &&
+          Math.abs(a0 > b0 ? a1 - a0 : b1 - b0) > 2
+        ) { m.hidden++; m.details.push(`hidden ${a + 1}/${b + 1}@${i}`); }
       }
     }
   }

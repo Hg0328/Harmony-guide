@@ -44,8 +44,13 @@ const STAY_COST_NEAR = 4.5;
 const SAME_DIR_BONUS = 0.8;
 const CONTRARY_COST = 0.8;
 const PARALLEL_36_BONUS = 1.5; // near part stays a 3rd/6th from the melody while both move the same way
-const NEAR_WEIGHT = 2.2; // weight of the 3rd/6th position preference for the voices beside the melody
+const NEAR_WEIGHT = 4; // weight of the 3rd/6th position preference for the voices beside the melody
 const NON_CHORD_COST = 0.6; // weak-beat scale tone instead of a chord tone
+/** 2nd, 7th and tritone between two parts (m2, M2, tritone, m7, M7). */
+const isHarsh = (d: number): boolean => {
+  const a = ((Math.abs(d) % 12) + 12) % 12;
+  return a === 1 || a === 2 || a === 6 || a === 10 || a === 11;
+};
 const isThirdSixth = (d: number): boolean => {
   const a = ((Math.abs(d) % 12) + 12) % 12;
   return a === 3 || a === 4 || a === 8 || a === 9;
@@ -96,7 +101,7 @@ const isPerfect = (ic: number): boolean => ic === 0 || ic === 7;
  * Pair penalty between two voices over one step (voice a above voice b assumed by caller for hidden check).
  * Parallel 5ths/8ves are heavily penalised; hidden ones (similar motion, upper voice leaps) less so.
  */
-function pairCost(a0: number, b0: number, a1: number, b1: number): number {
+function pairCost(a0: number, b0: number, a1: number, b1: number, outer: boolean): number {
   const ic0 = Math.abs(a0 - b0) % 12;
   const ic1 = Math.abs(a1 - b1) % 12;
   const da = a1 - a0;
@@ -104,9 +109,10 @@ function pairCost(a0: number, b0: number, a1: number, b1: number): number {
   if (da === 0 && db === 0) return 0;
   if (isPerfect(ic1)) {
     if (ic0 === ic1) return HARD; // parallel
-    if (da !== 0 && db !== 0 && Math.sign(da) === Math.sign(db)) {
+    // Hidden 5ths/8ves are only forbidden between the outer voices.
+    if (outer && da !== 0 && db !== 0 && Math.sign(da) === Math.sign(db)) {
       const upperLeap = Math.abs(a0 > b0 ? da : db);
-      if (upperLeap > 2) return 60; // hidden
+      if (upperLeap > 2) return HARD; // hidden
     }
   }
   return 0;
@@ -147,6 +153,10 @@ export function voiceParts(
   const below = parts.map((p, i) => (!isAbove(p.slot) ? i : -1)).filter((i) => i >= 0);
   const order = [...aboveFar, ...aboveNear, -1, ...below];
 
+  const top = order[0];
+  const bottom = order[order.length - 1];
+  const isOuter = (a: number, b: number): boolean => (a === top && b === bottom) || (a === bottom && b === top);
+
   let fallbacks = 0;
   const layers: State[][] = [];
 
@@ -176,6 +186,8 @@ export function voiceParts(
 
     const states: State[] = [];
     const cur: number[] = new Array<number>(nP).fill(0);
+    const nonChord: boolean[] = new Array<boolean>(nP).fill(false);
+    const placed: number[] = [];
     const dfs = (pos: number, prevPitch: number, acc: number): void => {
       if (pos === order.length) {
         const pcs = [ev.melody, ...cur].map(pcOf);
@@ -218,10 +230,16 @@ export function voiceParts(
       }
       for (const c of cands[v]) {
         if (!(c.m < prevPitch)) continue;
+        // A non-chord tone may not form a 2nd, 7th or tritone with any other harmony part (checked both ways).
+        const isNc = c.c === NON_CHORD_COST;
+        if (placed.some((u) => (isNc || nonChord[u]) && isHarsh(c.m - cur[u]))) continue;
         cur[v] = c.m;
+        nonChord[v] = isNc;
         const slot = parts[v].slot;
         const w = slot === "near-below" || slot === "near-above" ? NEAR_WEIGHT : 1;
+        placed.push(v);
         dfs(pos + 1, c.m, acc + c.c + w * positionCost(slot, c.m - ev.melody));
+        placed.pop();
       }
     };
     dfs(0, Infinity, 0);
@@ -276,8 +294,8 @@ export function voiceParts(
         }
         if (t >= bestCost) continue;
         for (let k = 0; k < nP; k++) {
-          t += pairCost(mPrev, sp[k], mCur, sc[k]);
-          for (let l = k + 1; l < nP; l++) t += pairCost(sp[k], sp[l], sc[k], sc[l]);
+          t += pairCost(mPrev, sp[k], mCur, sc[k], isOuter(-1, k));
+          for (let l = k + 1; l < nP; l++) t += pairCost(sp[k], sp[l], sc[k], sc[l], isOuter(k, l));
           if (t >= bestCost) break;
         }
         if (t < bestCost) {

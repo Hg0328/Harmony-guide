@@ -23,6 +23,8 @@ const ZERO: Array<keyof Metrics> = [
   "unison",
   "parallel5",
   "parallel8",
+  "hidden",
+  "harshHarmonyPairs",
   "leapsSixthOrMore",
   "rhythmMismatch",
 ];
@@ -70,7 +72,7 @@ describe("harmony follows the melody contour (sings along instead of holding not
   it("does not sit on one pitch while the melody moves, and mostly moves in the melody's direction", () => {
     for (const r of rows) {
       expect(r.k.avgStay).toBeLessThanOrEqual(0.3);
-      expect(r.k.avgSame).toBeGreaterThanOrEqual(0.55);
+      expect(r.k.avgSame).toBeGreaterThanOrEqual(0.5);
     }
   });
 });

@@ -3,6 +3,11 @@ import {
   CHOIR,
   FORMANT_GLIDE_SEC,
   KOREAN_VOWELS_SOURCE,
+  MIN_F1_F2_GAP,
+  estimatedLevel,
+  loudnessComp,
+  midiToHz,
+  tuneFormants,
   consonantOfSyllable,
   envelopePoints,
   formantsFor,
@@ -121,5 +126,44 @@ describe("solfege voice", () => {
     ];
     expect(planChains(items).map((c) => c.length)).toEqual([1, 1]);
     expect(planChains(items, true).map((c) => c.length)).toEqual([2]);
+  });
+});
+
+describe("high-pitch formant tuning", () => {
+  const female = formantsFor("ㅣ", false); // F1 344
+  it("keeps table values while F0 is low", () => {
+    const t = tuneFormants(female, midiToHz(55)); // G3
+    expect(t.f).toEqual([...female]);
+  });
+  it("raises F1 to 1.1 x F0 once F0 passes it and keeps F2 at least 300 Hz above", () => {
+    const f0 = midiToHz(72); // C5
+    const t = tuneFormants(female, f0);
+    expect(t.f[0]).toBeCloseTo(1.1 * f0);
+    expect(t.f[1]).toBeGreaterThanOrEqual(t.f[0] + MIN_F1_F2_GAP);
+    expect(t.f[1]).toBe(female[1]); // table F2 already far enough
+    const high = tuneFormants(formantsFor("ㅗ", false), midiToHz(79)); // G5: F1 ~ 863 -> F2 table 1029 too close
+    expect(high.f[1]).toBeCloseTo(high.f[0] + MIN_F1_F2_GAP);
+    expect(high.f[2]).toBeGreaterThanOrEqual(high.f[1] + MIN_F1_F2_GAP);
+  });
+  it("widens the bandwidths as F0 rises", () => {
+    const lo = tuneFormants(female, midiToHz(60));
+    const hi = tuneFormants(female, midiToHz(79));
+    hi.bw.forEach((b, k) => expect(b).toBeGreaterThan(lo.bw[k]));
+    expect(lo.bw[0]).toBe(CHOIR.bandwidth[0]);
+  });
+  it("keeps the estimated loudness within +-3 dB from G3 to G5 for every vowel and both sexes", () => {
+    const db: number[] = [];
+    for (const male of [false, true]) {
+      for (const v of ["ㅏ", "ㅔ", "ㅗ", "ㅣ"] as const) {
+        for (let m = 55; m <= 79; m++) {
+          const f0 = midiToHz(m);
+          const t = tuneFormants(formantsFor(v, male), f0);
+          db.push(20 * Math.log10(estimatedLevel(t, f0) * loudnessComp(t, f0)));
+        }
+      }
+    }
+    const mid = (Math.max(...db) + Math.min(...db)) / 2;
+    expect(Math.max(...db) - mid).toBeLessThanOrEqual(3);
+    expect(mid - Math.min(...db)).toBeLessThanOrEqual(3);
   });
 });

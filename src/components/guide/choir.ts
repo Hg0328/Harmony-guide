@@ -237,6 +237,59 @@ function buildConsonant(ctx: AudioContext, dest: AudioNode, it: ChoirItem, peak:
   return nodes;
 }
 
+/** Smallest allowed gap (Hz) between F1 and F2 after F1 is raised. */
+export const MIN_F1_F2_GAP = 300;
+/** F1 is kept at least this far above the fundamental (singer's formant tuning). */
+export const F1_OVER_F0 = 1.1;
+/** Bandwidth growth ceiling when the fundamental is high. */
+const MAX_BW_SCALE = 3;
+const BW_REF_HZ = 300;
+
+export const midiToHz = (m: number): number => 440 * Math.pow(2, (m - 69) / 12);
+
+export interface TunedFormants {
+  f: [number, number, number];
+  bw: [number, number, number];
+}
+
+/**
+ * Formants for one note. Table values are speaking measurements; when F0 climbs past F1 there is no harmonic in the F1
+ * band, so F1 follows F0 (F1 = max(table F1, 1.1 x F0)), F2 is pushed up to stay 300 Hz above F1 (and F3 above F2 if
+ * that would collide), and the filter bandwidths widen with F0 so sparse harmonics still carry the vowel colour.
+ */
+export function tuneFormants(table: Formants, f0: number): TunedFormants {
+  const f1 = Math.max(table[0], F1_OVER_F0 * f0);
+  const f2 = Math.max(table[1], f1 + MIN_F1_F2_GAP);
+  const f3 = Math.max(table[2], f2 + MIN_F1_F2_GAP);
+  const widen = Math.min(MAX_BW_SCALE, Math.max(1, f0 / BW_REF_HZ));
+  return { f: [f1, f2, f3], bw: [CHOIR.bandwidth[0] * widen, CHOIR.bandwidth[1] * widen, CHOIR.bandwidth[2] * widen] };
+}
+
+/** Estimated relative RMS of the sawtooth source through the formant bank (first 8 kHz of harmonics). */
+export function estimatedLevel(t: TunedFormants, f0: number): number {
+  let sum = 0;
+  for (let h = 1; h * f0 <= 8000; h++) {
+    const f = h * f0;
+    let gain = 0;
+    for (let k = 0; k < 3; k++) {
+      const q = t.f[k] / t.bw[k];
+      gain += CHOIR.gains[k] / Math.sqrt(1 + q * q * (f / t.f[k] - t.f[k] / f) ** 2);
+    }
+    sum += (gain / h) ** 2;
+  }
+  return Math.sqrt(sum / 2);
+}
+
+/** Reference level the estimate is normalised to (female ㅏ at C4, untuned). */
+const REFERENCE_LEVEL = estimatedLevel(tuneFormants(KOREAN_VOWELS.female["ㅏ"], midiToHz(60)), midiToHz(60));
+const COMP_MIN = 0.25;
+const COMP_MAX = 4;
+
+/** Gain that keeps overall loudness about the same for every pitch and vowel. */
+export function loudnessComp(t: TunedFormants, f0: number): number {
+  return Math.min(COMP_MAX, Math.max(COMP_MIN, REFERENCE_LEVEL / estimatedLevel(t, f0)));
+}
+
 export interface ChoirNodes {
   oscillators: OscillatorNode[];
   env: GainNode;
@@ -263,29 +316,38 @@ export function buildChoirChain(ctx: AudioContext, dest: AudioNode, chain: reado
   const all: AudioNode[] = [env];
   const src = ctx.createGain();
   all.push(src);
-  const base = (it: ChoirItem): Formants => formantsFor(it.vowel ?? "ㅏ", male);
+  const tuned = (it: ChoirItem): TunedFormants => tuneFormants(formantsFor(it.vowel ?? "ㅏ", male), midiToHz(it.midi));
+  const lev = ctx.createGain();
+  lev.connect(env);
+  all.push(lev);
+  const t0 = tuned(chain[0]);
+  lev.gain.setValueAtTime(loudnessComp(t0, midiToHz(chain[0].midi)), start);
   for (let k = 0; k < 3; k++) {
     const bp = ctx.createBiquadFilter();
     bp.type = "bandpass";
-    const f0 = base(chain[0])[k];
-    bp.frequency.setValueAtTime(f0, start);
-    bp.Q.setValueAtTime(f0 / CHOIR.bandwidth[k], start);
-    // A vowel change inside a chain moves the formants smoothly over FORMANT_GLIDE_SEC.
+    bp.frequency.setValueAtTime(t0.f[k], start);
+    bp.Q.setValueAtTime(t0.f[k] / t0.bw[k], start);
+    // Moving to another note or syllable shifts the formants smoothly over FORMANT_GLIDE_SEC.
     for (let i = 1; i < chain.length; i++) {
-      const fa = base(chain[i - 1])[k];
-      const fb = base(chain[i])[k];
-      if (fa === fb) continue;
+      const a0 = tuned(chain[i - 1]);
+      const a1 = tuned(chain[i]);
       const at = chain[i].on;
       const dur = Math.min(FORMANT_GLIDE_SEC, chain[i].off - chain[i].on);
-      bp.frequency.setValueAtTime(fa, at);
-      bp.frequency.linearRampToValueAtTime(fb, at + dur);
-      bp.Q.setValueAtTime(fa / CHOIR.bandwidth[k], at);
-      bp.Q.linearRampToValueAtTime(fb / CHOIR.bandwidth[k], at + dur);
+      bp.frequency.setValueAtTime(a0.f[k], at);
+      bp.frequency.linearRampToValueAtTime(a1.f[k], at + dur);
+      bp.Q.setValueAtTime(a0.f[k] / a0.bw[k], at);
+      bp.Q.linearRampToValueAtTime(a1.f[k] / a1.bw[k], at + dur);
     }
     const g = ctx.createGain();
     g.gain.value = CHOIR.gains[k];
-    src.connect(bp).connect(g).connect(env);
+    src.connect(bp).connect(g).connect(lev);
     all.push(bp, g);
+  }
+  for (let i = 1; i < chain.length; i++) {
+    const at = chain[i].on;
+    const dur = Math.min(FORMANT_GLIDE_SEC, chain[i].off - chain[i].on);
+    lev.gain.setValueAtTime(loudnessComp(tuned(chain[i - 1]), midiToHz(chain[i - 1].midi)), at);
+    lev.gain.linearRampToValueAtTime(loudnessComp(tuned(chain[i]), midiToHz(chain[i].midi)), at + dur);
   }
   const peak = CHOIR.peak * level;
   for (const it of chain) if (it.consonant) all.push(...buildConsonant(ctx, dest, it, peak));

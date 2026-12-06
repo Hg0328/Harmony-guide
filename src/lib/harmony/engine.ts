@@ -1,7 +1,7 @@
 import type { HarmonyPart, Note, ThreeVoicePreset, VoiceRole } from "@/lib/types";
 import { CHORD_SETS, chooseProgression, chordPcs, type ChordDef, type SegmentInfo } from "./chords";
 import { cleanMelody, type Adjustment } from "./clean";
-import { detectKey, formatKey, parseKey, type ParsedKey } from "./theory";
+import { SCALES, detectKey, formatKey, parseKey, type ParsedKey } from "./theory";
 import { voiceParts, type Slot, type VoicePart } from "./voicing";
 
 export interface Meter {
@@ -396,10 +396,13 @@ export function generateHarmony(input: HarmonizeInput): HarmonizeOutput {
   };
 
   // ---- Voice leading ----
+  const scalePcs = [...new Set((SCALES[parsed.mode] as readonly number[]).map((x) => (x + parsed.tonic) % 12))];
+  if (parsed.mode === "minor") scalePcs.push((parsed.tonic + 11) % 12);
   const events = evs.map((e) => {
     const c = progression[segOf(e.start)];
     const [root, third, fifth] = chordPcs(c, parsed.tonic);
-    return { melody: e.midi, root, third, fifth };
+    const strong = Math.abs(e.start / slot - Math.round(e.start / slot)) * slot < TOL || segs.some((sg) => Math.abs(sg.start - e.start) < TOL);
+    return { melody: e.midi, root, third, fifth, strong, scale: scalePcs };
   });
   const trial = (layout: Layout) => {
     const setup = solveLayout(layout);

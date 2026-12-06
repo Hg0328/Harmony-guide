@@ -165,3 +165,60 @@ export function formatTable(out: HarmonizeOutput, melodyNotes: readonly Note[], 
   const line = (cells: string[]): string => `| ${cells.join(" | ")} |`;
   return [line(header), line(header.map(() => "---")), ...rows.map(line)].join("\n");
 }
+
+export interface Contour {
+  /** Transitions where the melody changes pitch. */
+  melodyMoves: number;
+  /** Per harmony part (part 2..): share of melody moves where this part keeps the same pitch. */
+  stay: number[];
+  /** Per harmony part: share of melody moves that are similar / oblique (part stays) / contrary motion. */
+  same: number[];
+  oblique: number[];
+  contrary: number[];
+  /** Per harmony part: share of events where the interval to the melody is a 3rd or 6th (compound included). */
+  thirdSixth: number[];
+  /** Same, for the harmony part nearest the melody at each event. */
+  adjacentThirdSixth: number;
+  /** Averages over harmony parts. */
+  avgStay: number;
+  avgSame: number;
+}
+
+const isThirdSixth = (d: number): boolean => [3, 4, 8, 9].includes(Math.abs(d) % 12);
+
+/** How closely the harmony parts follow the melody contour. */
+export function contour(out: HarmonizeOutput): Contour {
+  const mel = out.parts[0].notes.map((n) => n.midi);
+  const hp = out.parts.slice(1).map((p) => p.notes.map((n) => n.midi));
+  const moves: number[] = [];
+  for (let i = 1; i < mel.length; i++) if (mel[i] !== mel[i - 1]) moves.push(i);
+  const share = (f: (k: number, i: number) => boolean): number[] => hp.map((_, k) => (moves.length ? moves.filter((i) => f(k, i)).length / moves.length : 0));
+  const stay = share((k, i) => hp[k][i] === hp[k][i - 1]);
+  const same = share((k, i) => hp[k][i] !== hp[k][i - 1] && Math.sign(hp[k][i] - hp[k][i - 1]) === Math.sign(mel[i] - mel[i - 1]));
+  const contrary = share((k, i) => hp[k][i] !== hp[k][i - 1] && Math.sign(hp[k][i] - hp[k][i - 1]) !== Math.sign(mel[i] - mel[i - 1]));
+  const thirdSixth = hp.map((line) => line.filter((m, i) => isThirdSixth(m - mel[i])).length / Math.max(1, mel.length));
+  let adj = 0;
+  for (let i = 0; i < mel.length; i++) {
+    let bestK = 0;
+    for (let k = 1; k < hp.length; k++) if (Math.abs(hp[k][i] - mel[i]) < Math.abs(hp[bestK][i] - mel[i])) bestK = k;
+    if (isThirdSixth(hp[bestK][i] - mel[i])) adj++;
+  }
+  const avg = (a: number[]): number => a.reduce((s, x) => s + x, 0) / Math.max(1, a.length);
+  return {
+    melodyMoves: moves.length,
+    stay,
+    same,
+    oblique: stay,
+    contrary,
+    thirdSixth,
+    adjacentThirdSixth: adj / Math.max(1, mel.length),
+    avgStay: avg(stay),
+    avgSame: avg(same),
+  };
+}
+
+/** One-line summary for Before/After tables. */
+export function formatContour(c: Contour): string {
+  const pct = (x: number): string => `${Math.round(x * 100)}%`;
+  return `stay ${pct(c.avgStay)} | same ${pct(c.avgSame)} / oblique ${pct(c.avgStay)} / contrary ${pct(c.contrary.reduce((s, x) => s + x, 0) / Math.max(1, c.contrary.length))} | adj3/6 ${pct(c.adjacentThirdSixth)}`;
+}

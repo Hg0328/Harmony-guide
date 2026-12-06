@@ -4,7 +4,7 @@ import type { Melody, Note } from "@/lib/types";
 import { harmonize, harmonizeWithChords, inferMeter, type VoiceType } from "@/lib/harmony";
 import { cleanMelody } from "./clean";
 import { degradeMelody } from "./degrade";
-import { measure, type Metrics } from "./analysis";
+import { contour, measure, type Metrics } from "./analysis";
 
 const CASES: Array<{ label: string; singers: number; preset?: "below" | "around" }> = [
   { label: "2 singers", singers: 2 },
@@ -56,6 +56,23 @@ describe("default songs x 2/3/4 singers", () => {
       });
     }
   }
+});
+
+describe("harmony follows the melody contour (sings along instead of holding notes)", () => {
+  const rows = songLibrary.flatMap((song) =>
+    CASES.map((c) => ({ song, c, k: contour(harmonizeWithChords({ melody: song, singers: c.singers, threeVoicePreset: c.preset })) })),
+  );
+  it("keeps the part next to the melody a 3rd or 6th away at least 70% of the time on average, 65% in every case", () => {
+    const mean = rows.reduce((s, r) => s + r.k.adjacentThirdSixth, 0) / rows.length;
+    expect(mean).toBeGreaterThanOrEqual(0.7);
+    for (const r of rows) expect({ id: `${r.song.id}|${r.c.label}`, v: r.k.adjacentThirdSixth >= 0.65 }).toEqual({ id: `${r.song.id}|${r.c.label}`, v: true });
+  });
+  it("does not sit on one pitch while the melody moves, and mostly moves in the melody's direction", () => {
+    for (const r of rows) {
+      expect(r.k.avgStay).toBeLessThanOrEqual(0.3);
+      expect(r.k.avgSame).toBeGreaterThanOrEqual(0.55);
+    }
+  });
 });
 
 describe("voice types attach to singers", () => {

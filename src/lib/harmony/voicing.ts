@@ -16,6 +16,12 @@ export interface VoicingEvent {
   root: number;
   third: number;
   fifth: number;
+  /**
+   * Strong beat: harmony parts must sing chord tones. On weak beats (strong === false) a part may also sing a
+   * scale tone (`scale`, absolute pitch classes) when it forms a 3rd or 6th with the melody.
+   */
+  strong?: boolean;
+  scale?: readonly number[];
 }
 
 export interface VoicingResult {
@@ -32,6 +38,18 @@ export interface VoicingResult {
 }
 
 const HARD = 1000;
+/** Contour costs: harmony should move with the melody like a second singer, not hold a pedal note. */
+const STAY_COST = 3; // melody moves, part keeps its pitch (near parts pay more)
+const STAY_COST_NEAR = 4.5;
+const SAME_DIR_BONUS = 0.8;
+const CONTRARY_COST = 0.8;
+const PARALLEL_36_BONUS = 1.5; // near part stays a 3rd/6th from the melody while both move the same way
+const NEAR_WEIGHT = 2.2; // weight of the 3rd/6th position preference for the voices beside the melody
+const NON_CHORD_COST = 0.6; // weak-beat scale tone instead of a chord tone
+const isThirdSixth = (d: number): boolean => {
+  const a = ((Math.abs(d) % 12) + 12) % 12;
+  return a === 3 || a === 4 || a === 8 || a === 9;
+};
 const pcOf = (m: number): number => ((m % 12) + 12) % 12;
 
 /** Cost of the interval (part - melody) for the part's preferred position. */
@@ -136,10 +154,15 @@ export function voiceParts(
     const ev = events[e];
     const chordPcs = [ev.root, ev.third, ev.fifth];
     // Candidates per part: chord tones inside the range; otherwise nearest chord tones with a big cost.
+    const weak = ev.strong === false && ev.scale !== undefined;
     const cands: Array<Array<{ m: number; c: number }>> = parts.map((part) => {
       const [lo, hi] = part.range;
       const inside: Array<{ m: number; c: number }> = [];
-      for (let m = lo; m <= hi; m++) if (chordPcs.includes(pcOf(m))) inside.push({ m, c: 0 });
+      for (let m = lo; m <= hi; m++) {
+        if (chordPcs.includes(pcOf(m))) inside.push({ m, c: 0 });
+        else if (weak && part.slot !== "bass" && (ev.scale as readonly number[]).includes(pcOf(m)) && isThirdSixth(m - ev.melody))
+          inside.push({ m, c: NON_CHORD_COST });
+      }
       if (inside.length) return inside;
       const out: Array<{ m: number; c: number }> = [];
       for (let m = lo - 12; m <= hi + 12; m++) {
@@ -196,7 +219,9 @@ export function voiceParts(
       for (const c of cands[v]) {
         if (!(c.m < prevPitch)) continue;
         cur[v] = c.m;
-        dfs(pos + 1, c.m, acc + c.c + positionCost(parts[v].slot, c.m - ev.melody));
+        const slot = parts[v].slot;
+        const w = slot === "near-below" || slot === "near-above" ? NEAR_WEIGHT : 1;
+        dfs(pos + 1, c.m, acc + c.c + w * positionCost(slot, c.m - ev.melody));
       }
     };
     dfs(0, Infinity, 0);
@@ -234,6 +259,20 @@ export function voiceParts(
           if (a >= 8 && a <= 9 && cur[j].nb === k && mCur - sp[k] >= WIDE_GAP && mCur - sc[k] > 0 && mCur - sc[k] < WIDE_GAP) {
             t += GAP_CLOSING_LEAP_COST;
           } else t += leapCost(d);
+        }
+        // Contour: follow the melody's direction instead of sitting on one note.
+        const dm = mCur - mPrev;
+        if (dm !== 0) {
+          for (let k = 0; k < nP; k++) {
+            if (parts[k].slot === "bass") continue;
+            const near = parts[k].slot === "near-below" || parts[k].slot === "near-above";
+            const dp = sc[k] - sp[k];
+            if (dp === 0) t += near ? STAY_COST_NEAR : STAY_COST;
+            else if (Math.sign(dp) === Math.sign(dm)) {
+              t -= SAME_DIR_BONUS;
+              if (near && isThirdSixth(sp[k] - mPrev) && isThirdSixth(sc[k] - mCur)) t -= PARALLEL_36_BONUS;
+            } else t += CONTRARY_COST;
+          }
         }
         if (t >= bestCost) continue;
         for (let k = 0; k < nP; k++) {

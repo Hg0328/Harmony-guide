@@ -1,12 +1,13 @@
 "use client";
 
 import { useId, useMemo, useState } from "react";
+import { accompanimentNotes, chooseChords } from "@/lib/accompaniment/chords";
 import { harmonize } from "@/lib/harmony";
+import { downloadPdf, scoreToPdf } from "@/lib/score/export";
 import type { HarmonyPart, HarmonyResult, Melody, ThreeVoicePreset } from "@/lib/types";
 import { PART_COLORS, PianoRoll } from "./PianoRoll";
 import { partGain, type MixState } from "./playerMath";
 import { usePlayer, type Timbre } from "./usePlayer";
-import { ScoreView } from "./ScoreView";
 import { applyLyricsToParts, splitLyrics } from "./voice";
 
 interface Props {
@@ -47,7 +48,10 @@ export function GuideView({ melody, singers, preset, ranges, backingFile = null,
   const baseParts = computed.kind === "ok" ? computed.result.parts : computed.parts;
   const [lyricsText, setLyricsText] = useState("");
   const [timbre, setTimbre] = useState<Timbre>("piano");
-  const [scoreBpm, setScoreBpm] = useState(() => Math.round(melody.bpm ?? 100));
+  const [beatBpm, setBeatBpm] = useState(() => Math.round(melody.bpm ?? 100));
+  const [accOn, setAccOn] = useState(true);
+  const [accVol, setAccVol] = useState(0.6);
+  const [pdfState, setPdfState] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
   const syllables = useMemo(() => splitLyrics(lyricsText), [lyricsText]);
   const parts = useMemo(() => applyLyricsToParts(baseParts, melody, syllables), [baseParts, melody, syllables]);
 
@@ -64,7 +68,56 @@ export function GuideView({ melody, singers, preset, ranges, backingFile = null,
     [backingFile, backingOn, backingVol, tempo],
   );
   // Keep the file decoded even while the toggle is off or the tempo is changed.
-  const player = usePlayer(parts, mix, tempo, backing ?? (backingFile ? { file: backingFile, volume: 0 } : null), timbre);
+
+  const keyName = computed.kind === "ok" ? computed.result.key : melody.key;
+  const originSec = useMemo(
+    () => (melody.notes.length > 0 ? Math.min(...melody.notes.map((n) => n.startSec)) : 0),
+    [melody],
+  );
+  const chords = useMemo(
+    () => chooseChords(melody.notes, keyName, beatBpm, { originSec }),
+    [melody, keyName, beatBpm, originSec],
+  );
+  const accNotes = useMemo(
+    () => (accOn ? accompanimentNotes(chords, beatBpm, timbre === "guitar" ? "guitar" : "piano") : []),
+    [accOn, chords, beatBpm, timbre],
+  );
+  const playParts = useMemo(
+    () =>
+      accNotes.length > 0
+        ? [...parts, { role: "bass" as const, label: "Chords", notes: accNotes }]
+        : parts,
+    [parts, accNotes],
+  );
+  const extras = useMemo(
+    () => ({
+      accompanimentIndex: accNotes.length > 0 ? parts.length : undefined,
+      volumes: accNotes.length > 0 ? [...parts.map(() => 1), accVol] : undefined,
+    }),
+    [accNotes, parts, accVol],
+  );
+  const player = usePlayer(playParts, mix, tempo, backing ?? (backingFile ? { file: backingFile, volume: 0 } : null), timbre, extras);
+
+  async function downloadScore() {
+    setPdfState({ busy: true, error: null });
+    try {
+      const bytes = await scoreToPdf(
+        {
+          parts,
+          originSec,
+          keyName,
+          bpm: beatBpm,
+          chords: accOn ? chords.map((c) => ({ beat: Math.round((c.startSec - originSec) / (60 / beatBpm)), name: c.name })) : undefined,
+        },
+        melody.title,
+        `${keyName ?? "Key unknown"} · 4/4 · ♩ = ${beatBpm} · ${parts.map((p) => p.label).join(" / ")}`,
+      );
+      downloadPdf(bytes, `${melody.title.replace(/[\\/:*?"<>|]+/g, "_") || "score"}.pdf`);
+      setPdfState({ busy: false, error: null });
+    } catch (e) {
+      setPdfState({ busy: false, error: e instanceof Error ? e.message : String(e) });
+    }
+  }
   const uid = useId();
 
   const silent = useMemo(() => {
@@ -189,30 +242,57 @@ export function GuideView({ melody, singers, preset, ranges, backingFile = null,
         </fieldset>
       )}
 
-      <section className="flex flex-col gap-3" aria-labelledby={`${uid}-score`} data-testid="score-section">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h3 id={`${uid}-score`} className="text-lg font-semibold">
-            Sheet music
-          </h3>
-          <label className="flex items-center gap-2 text-sm">
-            Notation tempo (♩ =)
-            <input
-              type="number"
-              min={30}
-              max={240}
-              value={scoreBpm}
-              onChange={(e) => setScoreBpm(Math.min(240, Math.max(30, Math.round(Number(e.target.value)) || 100)))}
-              className="min-h-11 w-24 rounded-md border border-zinc-400 bg-transparent px-2 dark:border-zinc-600"
-              data-testid="score-bpm"
-            />
-          </label>
-        </div>
-        <p className="text-sm text-zinc-600 dark:text-zinc-400">
-          Notes are rounded to a sixteenth-note grid in 4/4 using this tempo; for uploaded songs the tempo is an
-          estimate, so adjust it until the rhythm looks right.
+      <fieldset className="flex flex-wrap items-center gap-3 rounded-md border border-zinc-300 p-3 dark:border-zinc-700" data-testid="accompaniment">
+        <legend className="px-1 text-sm font-medium">Chord accompaniment and sheet music</legend>
+        <label className="flex min-h-11 items-center gap-2 text-sm">
+          <input type="checkbox" checked={accOn} onChange={(e) => setAccOn(e.target.checked)} className="h-5 w-5" />
+          Play chords (bass + chord every beat)
+        </label>
+        <label className="flex items-center gap-2 text-sm">
+          Chord volume
+          <input
+            type="range"
+            min={0}
+            max={1}
+            step={0.05}
+            value={accVol}
+            onChange={(e) => setAccVol(Number(e.target.value))}
+            aria-valuetext={`${Math.round(accVol * 100)} percent`}
+            className="h-11 w-28"
+          />
+        </label>
+        <label className="flex items-center gap-2 text-sm">
+          Tempo for chords and sheet music (♩ =)
+          <input
+            type="number"
+            min={30}
+            max={240}
+            value={beatBpm}
+            onChange={(e) => setBeatBpm(Math.min(240, Math.max(30, Math.round(Number(e.target.value)) || 100)))}
+            className="min-h-11 w-24 rounded-md border border-zinc-400 bg-transparent px-2 dark:border-zinc-600"
+            data-testid="beat-bpm"
+          />
+        </label>
+        {accOn && chords.length > 0 && (
+          <p className="w-full text-sm text-zinc-600 dark:text-zinc-400" data-testid="chord-list">
+            Chords (2 beats each): {chords.map((c) => c.name).join(" ")}
+          </p>
+        )}
+        <p className="w-full text-sm text-zinc-600 dark:text-zinc-400">
+          Chords are chosen from the melody notes (I, IV, V, vi, ii in the detected key) and the beat grid starts at the
+          first note. For uploaded songs the tempo is an estimate: adjust it until the chords change on the beat.
         </p>
-        <ScoreView parts={parts} melody={melody} keyName={computed.kind === "ok" ? computed.result.key : melody.key} bpm={scoreBpm} title={melody.title} />
-      </section>
+        <div className="flex w-full flex-wrap items-center gap-3">
+          <button type="button" className={btn} onClick={downloadScore} disabled={pdfState.busy} data-testid="download-score">
+            {pdfState.busy ? "Preparing PDF…" : "Download sheet music (PDF)"}
+          </button>
+          {pdfState.error && (
+            <p role="alert" className="text-sm text-red-800 dark:text-red-200">
+              Could not create the PDF: {pdfState.error}
+            </p>
+          )}
+        </div>
+      </fieldset>
 
       <fieldset className="flex flex-col gap-3 rounded-md border border-zinc-300 p-3 dark:border-zinc-700" data-testid="voice-options">
         <legend className="px-1 text-sm font-medium">Sound and lyrics</legend>

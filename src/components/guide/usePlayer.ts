@@ -41,6 +41,8 @@ export function usePlayer(
   tempo: number,
   backing: BackingTrack | null = null,
   timbre: Timbre = "voice",
+  /** Optional extras: which part index is the chord accompaniment (always plays piano/guitar) and per-part volumes. */
+  extras: { accompanimentIndex?: number; volumes?: readonly number[] } = {},
 ) {
   const [playing, setPlaying] = useState(false);
   const [position, setPosition] = useState(0);
@@ -62,6 +64,7 @@ export function usePlayer(
   const backingGainRef = useRef<GainNode | null>(null);
   const backingRef = useRef(backing);
   const timbreRef = useRef(timbre);
+  const extrasRef = useRef(extras);
   const [backingError, setBackingError] = useState<string | null>(null);
 
   // Decode the uploaded file once per file, so Play can start it in sync with the parts.
@@ -100,11 +103,12 @@ export function usePlayer(
 
   useEffect(() => {
     mixRef.current = mix;
+    extrasRef.current = extras;
     const ctx = ctxRef.current;
     partGainsRef.current.forEach((g, i) => {
-      if (ctx) g.gain.setTargetAtTime(partGain(i, mix), ctx.currentTime, 0.015);
+      if (ctx) g.gain.setTargetAtTime(partGain(i, mix) * (extras.volumes?.[i] ?? 1), ctx.currentTime, 0.015);
     });
-  }, [mix]);
+  }, [mix, extras]);
 
   const teardown = useCallback(() => {
     cancelAnimationFrame(rafRef.current);
@@ -181,7 +185,7 @@ export function usePlayer(
 
       parts.forEach((part, i) => {
         const pg = ctx.createGain();
-        pg.gain.value = partGain(i, mixRef.current);
+        pg.gain.value = partGain(i, mixRef.current) * (extrasRef.current.volumes?.[i] ?? 1);
         pg.connect(ctx.destination);
         partGainsRef.current.push(pg);
         for (const n of part.notes) {
@@ -190,7 +194,8 @@ export function usePlayer(
           const s = Math.max(n.startSec, fromSec);
           const on = t0 + (s - fromSec) / speed;
           const off = t0 + (end - fromSec) / speed;
-          const inst = timbreRef.current;
+          const isAcc = i === extrasRef.current.accompanimentIndex;
+          const inst = isAcc && timbreRef.current !== "guitar" ? "piano" : timbreRef.current;
           if (inst === "piano" || inst === "guitar") {
             // Pre-rendered plucked/struck note; held until the note ends, then a short release.
             const buf = instrumentBuffer(ctx, inst, n.midi, n.durationSec);

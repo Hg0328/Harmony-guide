@@ -1,0 +1,146 @@
+import type { HarmonyPart } from "@/lib/types";
+import { quantizeToMeasures, type ScoreEvent } from "./quantize";
+import { spellMidi, vexKeySignature } from "./spelling";
+
+export const MEASURES_PER_ROW = 4;
+export const MEASURE_W = 250;
+const FIRST_EXTRA_W = 70; // clef + key signature
+const TIME_SIG_W = 30;
+const STAFF_H = 110;
+const SYSTEM_GAP = 30;
+const CHORD_Y_OFFSET = -6;
+/** A part whose median pitch is below this MIDI number (A#3) is written in bass clef; a layout choice. */
+const BASS_CLEF_BELOW_MIDI = 58;
+
+const DURATION: Record<number, string> = { 16: "w", 12: "hd", 8: "h", 6: "qd", 4: "q", 3: "8d", 2: "8", 1: "16" };
+
+export interface ScoreChord {
+  /** Beat index from the origin (0 = beat 1 of bar 1). */
+  beat: number;
+  name: string;
+}
+
+export interface ScoreInput {
+  parts: readonly HarmonyPart[];
+  originSec: number;
+  keyName: string | undefined;
+  bpm: number;
+  chords?: readonly ScoreChord[];
+}
+
+export interface ScoreLayout {
+  width: number;
+  height: number;
+  /** Height of one system (all parts for one row of measures). */
+  systemH: number;
+  rows: number;
+}
+
+function isBassPart(part: HarmonyPart): boolean {
+  if (part.role === "bass") return true;
+  const midis = part.notes.map((n) => n.midi).sort((a, b) => a - b);
+  return midis.length > 0 && midis[Math.floor(midis.length / 2)] < BASS_CLEF_BELOW_MIDI;
+}
+
+function prepare(input: ScoreInput) {
+  const scored = input.parts.map((p) => ({
+    bass: isBassPart(p),
+    measures: quantizeToMeasures(p.notes, input.bpm, input.originSec),
+  }));
+  const measureCount = Math.max(0, ...scored.map((s) => s.measures.length));
+  return { scored, measureCount };
+}
+
+/** Page geometry without drawing anything; null when there is nothing to write. */
+export function scoreLayout(input: ScoreInput): ScoreLayout | null {
+  const { scored, measureCount } = prepare(input);
+  if (measureCount === 0) return null;
+  const rows = Math.ceil(measureCount / MEASURES_PER_ROW);
+  const systemH = scored.length * STAFF_H + SYSTEM_GAP;
+  return {
+    width: FIRST_EXTRA_W + MEASURES_PER_ROW * MEASURE_W + TIME_SIG_W + 20,
+    height: rows * systemH + 20,
+    systemH,
+    rows,
+  };
+}
+
+/**
+ * Draw rows [rowStart, rowEnd) of the score (all parts, stacked per system, 4 measures per row) with
+ * VexFlow into an SVG host div or a canvas. Canvas output uses real text glyphs of the loaded music font,
+ * which is what the PDF export needs (an SVG rasterised as an image loses web fonts).
+ */
+export async function drawScore(
+  target: HTMLDivElement | HTMLCanvasElement,
+  input: ScoreInput,
+  [rowStart, rowEnd]: [number, number] | [] = [],
+): Promise<ScoreLayout | null> {
+  const VF = await import("vexflow");
+  const sig = vexKeySignature(input.keyName);
+  const { scored, measureCount } = prepare(input);
+  const layout = scoreLayout(input);
+  if (!layout) return null;
+  const { rows, systemH, width } = layout;
+  const from = rowStart ?? 0;
+  const to = Math.min(rows, rowEnd ?? rows);
+
+  const isCanvas = target instanceof HTMLCanvasElement;
+  if (!isCanvas) target.innerHTML = "";
+  const renderer = new VF.Renderer(target, isCanvas ? VF.Renderer.Backends.CANVAS : VF.Renderer.Backends.SVG);
+  renderer.resize(width, (to - from) * systemH + 20);
+  const ctx = renderer.getContext();
+
+  for (let r = from; r < to; r++) {
+    scored.forEach((part, pi) => {
+      const y = (r - from) * systemH + pi * STAFF_H + 10;
+      const clef = part.bass ? "bass" : "treble";
+      const restKey = part.bass ? "d/3" : "b/4";
+      let x = 10;
+      const flat: Array<{ note: InstanceType<typeof VF.StaveNote>; tie: boolean }> = [];
+      const first = r * MEASURES_PER_ROW;
+      for (let m = first; m < Math.min(measureCount, first + MEASURES_PER_ROW); m++) {
+        const isFirst = m === first;
+        const w = MEASURE_W + (isFirst ? FIRST_EXTRA_W : 0) + (m === 0 ? TIME_SIG_W : 0);
+        const stave = new VF.Stave(x, y, w);
+        if (isFirst) stave.addClef(clef).addKeySignature(sig);
+        if (m === 0) stave.addTimeSignature("4/4");
+        stave.setContext(ctx).draw();
+        const events: ScoreEvent[] = part.measures[m]?.events ?? [{ ticks: 16, midi: null, tieNext: false }];
+        const notes = events.map((e) => {
+          const rest = e.midi === null;
+          const key = rest ? restKey : spellMidi(e.midi as number, sig).key;
+          const n = new VF.StaveNote({ keys: [key], duration: DURATION[e.ticks] + (rest ? "r" : ""), clef });
+          flat.push({ note: n, tie: e.tieNext });
+          return n;
+        });
+        const voice = new VF.Voice({ numBeats: 4, beatValue: 4 }).setMode(VF.Voice.Mode.SOFT);
+        voice.addTickables(notes);
+        VF.Accidental.applyAccidentals([voice], sig);
+        const beams = VF.Beam.generateBeams(notes);
+        new VF.Formatter().joinVoices([voice]).format([voice], w - (isFirst ? FIRST_EXTRA_W + 10 : 20) - (m === 0 ? TIME_SIG_W : 0));
+        voice.draw(ctx, stave);
+        beams.forEach((b) => b.setContext(ctx).draw());
+
+        if (pi === 0 && input.chords) {
+          const startX = stave.getNoteStartX();
+          const span = stave.getNoteEndX() - startX;
+          ctx.setFont("Arial", 12, "bold");
+          for (const c of input.chords) {
+            if (Math.floor(c.beat / 4) !== m) continue;
+            ctx.fillText(c.name, startX + ((c.beat % 4) / 4) * span, y + CHORD_Y_OFFSET);
+          }
+        }
+        x += w;
+      }
+      flat.forEach((f, i) => {
+        const next = flat[i + 1];
+        if (f.tie && next) {
+          new VF.StaveTie({ firstNote: f.note, lastNote: next.note, firstIndexes: [0], lastIndexes: [0] })
+            .setContext(ctx)
+            .draw();
+        }
+      });
+    });
+  }
+  return layout;
+}

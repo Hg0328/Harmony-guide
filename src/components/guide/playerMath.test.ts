@@ -78,3 +78,23 @@ describe("timbreMakeup", () => {
     expect(20 * Math.log10(timbreMakeup("choir"))).toBeCloseTo(TIMBRE_MAKEUP_DB.choir);
   });
 });
+
+describe("accompanimentGain", () => {
+  it("is silent at 0, the reference at 70% and +6 dB at 100%", async () => {
+    const { accompanimentGain, ACCOMPANIMENT_GAIN_AT_70 } = await import("./playerMath");
+    expect(accompanimentGain(0)).toBe(0);
+    expect(accompanimentGain(0.7)).toBeCloseTo(ACCOMPANIMENT_GAIN_AT_70, 9);
+    expect(20 * Math.log10(accompanimentGain(1) / accompanimentGain(0.7))).toBeCloseTo(6, 9);
+    expect(20 * Math.log10(accompanimentGain(0.5) / accompanimentGain(0.7))).toBeCloseTo(-4, 9);
+  });
+});
+
+describe("softClip", () => {
+  it("is transparent below the knee and never exceeds -1 dBFS", async () => {
+    const { softClip, OUTPUT_CEILING } = await import("./playerMath");
+    expect(softClip(0.5)).toBe(0.5);
+    expect(softClip(-0.69)).toBe(-0.69);
+    for (const x of [0.71, 0.9, 1, 3, 100]) expect(softClip(x)).toBeLessThanOrEqual(OUTPUT_CEILING + 1e-12);
+    expect(softClip(-100)).toBeCloseTo(-OUTPUT_CEILING, 6);
+  });
+});

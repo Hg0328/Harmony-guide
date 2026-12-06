@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { HarmonyPart } from "@/lib/types";
-import { midiToFreq, panFor, partGain, timbreMakeup, totalDuration, type MixState } from "./playerMath";
+import { MASTER_CEILING_DB, MASTER_HEADROOM_DB, softClipCurve, midiToFreq, panFor, partGain, timbreMakeup, totalDuration, type MixState } from "./playerMath";
 import { activeLoop, computePlayhead, countInSeconds, createSegmentScheduler, segmentEnd, type Loop, type Segment } from "./playback";
 import { instrumentBuffer } from "./instruments";
 import { FORMANTS, vowelFor } from "./voice";
@@ -106,7 +106,7 @@ export function usePlayer(
   const backingSrcsRef = useRef<AudioBufferSourceNode[]>([]);
   const pumpRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const backingGainRef = useRef<GainNode | null>(null);
-  const masterRef = useRef<DynamicsCompressorNode | null>(null);
+  const masterRef = useRef<AudioNode[]>([]);
   const backingRef = useRef(backing);
   const timbreRef = useRef(timbre);
   const extrasRef = useRef(extras);
@@ -187,8 +187,8 @@ export function usePlayer(
     backingSrcsRef.current = [];
     backingGainRef.current?.disconnect();
     backingGainRef.current = null;
-    masterRef.current?.disconnect();
-    masterRef.current = null;
+    masterRef.current.forEach((n) => n.disconnect());
+    masterRef.current = [];
     partGainsRef.current.forEach((g) => g.disconnect());
     partGainsRef.current = [];
   }, []);
@@ -249,14 +249,27 @@ export function usePlayer(
       master.ratio.value = 20;
       master.attack.value = 0.003;
       master.release.value = 0.12;
-      master.connect(ctx.destination);
-      masterRef.current = master;
+      // Headroom: lower going into the limiter, raise coming out (see MASTER_HEADROOM_DB).
+      const bus = ctx.createGain();
+      bus.gain.value = Math.pow(10, -MASTER_HEADROOM_DB / 20);
+      const post = ctx.createGain();
+      post.gain.value = Math.pow(10, MASTER_HEADROOM_DB / 20);
+      const ceiling = ctx.createDynamicsCompressor();
+      ceiling.threshold.value = MASTER_CEILING_DB;
+      ceiling.knee.value = 0;
+      ceiling.ratio.value = 20;
+      ceiling.attack.value = 0.001;
+      ceiling.release.value = 0.05;
+      const clip = ctx.createWaveShaper();
+      clip.curve = softClipCurve();
+      bus.connect(master).connect(post).connect(ceiling).connect(clip).connect(ctx.destination);
+      masterRef.current = [bus, master, post, ceiling, clip];
 
       let backingGain: GainNode | null = null;
       if (buf && bk && speed === 1) {
         backingGain = ctx.createGain();
         backingGain.gain.value = bk.volume;
-        backingGain.connect(master);
+        backingGain.connect(bus);
         backingGainRef.current = backingGain;
       }
 
@@ -267,7 +280,7 @@ export function usePlayer(
         const melodicCount = isAcc ? parts.length - 1 : parts.length;
         const pan = ctx.createStereoPanner();
         pan.pan.value = isAcc ? 0 : panFor(i, melodicCount);
-        pg.connect(pan).connect(master);
+        pg.connect(pan).connect(bus);
         partGainsRef.current.push(pg);
         return pg;
       });

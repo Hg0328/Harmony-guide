@@ -9,7 +9,7 @@ import type { Melody, ThreeVoicePreset } from "@/lib/types";
 import { KEY_CHOICES, computeGuide } from "./guideCompute";
 import { partColor, partLabel } from "./labels";
 import { PartRoll, type RollView } from "./PartRoll";
-import { ACCOMPANIMENT_SCALE, PLAY_MODES, activeNoteIndex, midiToName, mixForMode, partGain, type PlayMode } from "./playerMath";
+import { PLAY_MODES, accompanimentGain, activeNoteIndex, midiToName, mixForMode, partGain, type PlayMode } from "./playerMath";
 import { solfege } from "./solfege";
 import { usePlayer, type Timbre } from "./usePlayer";
 import { applyLyricsToParts, splitLyrics } from "./voice";
@@ -114,7 +114,7 @@ export function GuideView({ melody, singers, preset, ranges, voiceTypes, backing
   const extras = useMemo(
     () => ({
       accompanimentIndex: accNotes.length > 0 ? parts.length : undefined,
-      volumes: accNotes.length > 0 ? [...parts.map(() => 1), accVol * ACCOMPANIMENT_SCALE] : undefined,
+      volumes: accNotes.length > 0 ? [...parts.map(() => 1), accompanimentGain(accVol)] : undefined,
       countInBeats: countIn ? countInBeats : 0,
       beatSongSec,
       loop,

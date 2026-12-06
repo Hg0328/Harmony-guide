@@ -125,7 +125,40 @@ export function timbreMakeup(t: keyof typeof TIMBRE_MAKEUP_DB): number {
 }
 
 /**
- * Accompaniment level relative to the sung parts: the slider (0-1) is multiplied by this so that at the default 70%
- * the accompaniment sits 6-8 dB under the sum of the voices (measured; see the PR description).
+ * Headroom in front of the master limiter: everything is lowered by this much going in and raised by the same
+ * amount coming out, so the limiter only acts on peaks above (-10 + HEADROOM) dBFS at the output (-2 dBFS here).
  */
-export const ACCOMPANIMENT_SCALE = 6.2;
+export const MASTER_HEADROOM_DB = 8;
+/** Final ceiling limiter (dBFS) after the headroom is restored; keeps every mode at or under about -1 dBFS. */
+export const MASTER_CEILING_DB = -2;
+
+/** Hard output ceiling: samples never exceed this (-1 dBFS); linear up to KNEE, then a smooth tanh shoulder. */
+export const OUTPUT_CEILING = Math.pow(10, -1 / 20);
+const CLIP_KNEE = 0.7;
+
+/** Transfer curve of the final soft clipper: identity below the knee, smooth approach to OUTPUT_CEILING above it. */
+export function softClip(x: number): number {
+  const a = Math.abs(x);
+  if (a <= CLIP_KNEE) return x;
+  const room = OUTPUT_CEILING - CLIP_KNEE;
+  return Math.sign(x) * (CLIP_KNEE + room * Math.tanh((a - CLIP_KNEE) / room));
+}
+
+/** Lookup table for a WaveShaperNode (inputs -1..1; beyond that the end values hold). */
+export function softClipCurve(size = 4097): Float32Array<ArrayBuffer> {
+  const c = new Float32Array(size);
+  for (let i = 0; i < size; i++) c[i] = softClip((i / (size - 1)) * 2 - 1);
+  return c;
+}
+
+/** Accompaniment gain at the default 70% slider position (tuned so it sits 6-8 dB under three choir voices). */
+export const ACCOMPANIMENT_GAIN_AT_70 = 4.34;
+/** The slider moves the accompaniment by this many dB per percent (100% = +6 dB over 70%). */
+export const ACCOMPANIMENT_DB_PER_PERCENT = 0.2;
+
+/** Slider position (0-1) to accompaniment gain: 0 is silent, 70% is the reference, 100% is +6 dB. */
+export function accompanimentGain(slider: number): number {
+  if (slider <= 0) return 0;
+  const db = (slider * 100 - 70) * ACCOMPANIMENT_DB_PER_PERCENT;
+  return ACCOMPANIMENT_GAIN_AT_70 * Math.pow(10, db / 20);
+}

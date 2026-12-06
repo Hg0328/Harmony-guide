@@ -52,7 +52,7 @@ export function GuideView({ melody, singers, preset, ranges, voiceTypes, backing
   }, [computed, melody, syllables]);
 
   // ---- playback state ----
-  const [timbre, setTimbre] = useState<Timbre>("mixed");
+  const [timbre, setTimbre] = useState<Timbre>("choir");
   const [tempo, setTempo] = useState(1);
   const [mode, setMode] = useState<PlayMode>("all");
   const [mine, setMine] = useState(Math.min(1, singers - 1));
@@ -382,6 +382,7 @@ export function GuideView({ melody, singers, preset, ranges, voiceTypes, backing
           <label className="flex flex-wrap items-center gap-2 text-base">
             음색
             <select value={timbre} onChange={(e) => setTimbre(e.target.value as Timbre)} className={field} data-testid="timbre">
+              <option value="choir" className="text-black">아~ 합창 (기본)</option>
               <option value="mixed" className="text-black">파트마다 다르게</option>
               <option value="piano" className="text-black">피아노</option>
               <option value="guitar" className="text-black">기타</option>

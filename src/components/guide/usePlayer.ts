@@ -6,8 +6,10 @@ import { midiToFreq, panFor, partGain, totalDuration, type MixState } from "./pl
 import { activeLoop, computePlayhead, countInSeconds, createSegmentScheduler, segmentEnd, type Loop, type Segment } from "./playback";
 import { instrumentBuffer } from "./instruments";
 import { FORMANTS, vowelFor } from "./voice";
+import { buildChoirChain, isMalePart, planChains, CHOIR, type ChoirItem } from "./choir";
 
-export type Timbre = "piano" | "guitar" | "voice" | "tone" | "mixed";
+/** "choir" = sustained "아~" choir vowel (default); "voice" sings each note's own lyric vowel. */
+export type Timbre = "choir" | "piano" | "guitar" | "voice" | "tone" | "mixed";
 
 /** "mixed" gives every part its own instrument so the lines can be told apart by ear. */
 const MIXED: ReadonlyArray<Exclude<Timbre, "mixed">> = ["piano", "guitar", "tone", "voice"];
@@ -85,6 +87,7 @@ export function usePlayer(
   const backingSrcsRef = useRef<AudioBufferSourceNode[]>([]);
   const pumpRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const backingGainRef = useRef<GainNode | null>(null);
+  const masterRef = useRef<DynamicsCompressorNode | null>(null);
   const backingRef = useRef(backing);
   const timbreRef = useRef(timbre);
   const extrasRef = useRef(extras);
@@ -165,6 +168,8 @@ export function usePlayer(
     backingSrcsRef.current = [];
     backingGainRef.current?.disconnect();
     backingGainRef.current = null;
+    masterRef.current?.disconnect();
+    masterRef.current = null;
     partGainsRef.current.forEach((g) => g.disconnect());
     partGainsRef.current = [];
   }, []);
@@ -218,11 +223,21 @@ export function usePlayer(
       // playbackRate would shift its pitch against the synthesized parts.
       const buf = backingBufRef.current;
       const bk = backingRef.current;
+      // Master limiter: many parts sounding together must not clip.
+      const master = ctx.createDynamicsCompressor();
+      master.threshold.value = -10;
+      master.knee.value = 0;
+      master.ratio.value = 20;
+      master.attack.value = 0.003;
+      master.release.value = 0.12;
+      master.connect(ctx.destination);
+      masterRef.current = master;
+
       let backingGain: GainNode | null = null;
       if (buf && bk && speed === 1) {
         backingGain = ctx.createGain();
         backingGain.gain.value = bk.volume;
-        backingGain.connect(ctx.destination);
+        backingGain.connect(master);
         backingGainRef.current = backingGain;
       }
 
@@ -233,7 +248,7 @@ export function usePlayer(
         const melodicCount = isAcc ? parts.length - 1 : parts.length;
         const pan = ctx.createStereoPanner();
         pan.pan.value = isAcc ? 0 : panFor(i, melodicCount);
-        pg.connect(pan).connect(ctx.destination);
+        pg.connect(pan).connect(master);
         partGainsRef.current.push(pg);
         return pg;
       });
@@ -255,6 +270,27 @@ export function usePlayer(
           const pg = partGains[i];
           const isAcc = i === extrasRef.current.accompanimentIndex;
           const partTimbre = timbreForPart(timbreRef.current, i);
+          if (partTimbre === "choir") {
+            const items: ChoirItem[] = [];
+            for (const n of part.notes) {
+              const fullEnd = n.startSec + n.durationSec;
+              if (fullEnd <= fromS || n.startSec >= endS) continue;
+              items.push({
+                midi: n.midi,
+                on: tS + (Math.max(n.startSec, fromS) - fromS) / speed,
+                off: tS + (Math.min(fullEnd, endS) - fromS) / speed,
+                lyric: n.lyric,
+              });
+            }
+            const male = isMalePart(part.notes.map((n) => n.midi));
+            const level = i === 0 ? 1 : CHOIR.harmonyLevel;
+            for (const chain of planChains(items)) {
+              const c = buildChoirChain(ctx, pg, chain, male, level);
+              voicesRef.current.push({ osc: c.oscillators[0], env: c.env, nodes: c.all, until: c.until });
+              for (const o of c.oscillators.slice(1)) voicesRef.current.push({ osc: o, env: c.env, until: c.until });
+            }
+            return;
+          }
           for (const n of part.notes) {
             const fullEnd = n.startSec + n.durationSec;
             if (fullEnd <= fromS) continue;

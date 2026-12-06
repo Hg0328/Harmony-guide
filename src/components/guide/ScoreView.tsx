@@ -7,7 +7,7 @@ import { spellMidi, vexKeySignature } from "@/lib/score/spelling";
 
 /** A part whose median pitch is below this MIDI number (A#3) is written in bass clef; a layout choice. */
 const BASS_CLEF_BELOW_MIDI = 58;
-const MEASURES_PER_ROW = 4;
+const MAX_MEASURES_PER_ROW = 4;
 const MEASURE_W = 250;
 const FIRST_EXTRA_W = 70; // clef + key signature
 const TIME_SIG_W = 30;
@@ -35,6 +35,25 @@ export function ScoreView({ parts, melody, keyName, bpm, title }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const [error, setError] = useState<string | null>(null);
   const sig = vexKeySignature(keyName);
+  const [containerW, setContainerW] = useState(0);
+  // Fit as many measures per row as the container allows (1..4) so narrow screens do not scroll sideways.
+  const fits = Math.floor((containerW - FIRST_EXTRA_W - TIME_SIG_W - 40) / MEASURE_W);
+  // On very narrow screens one measure per row is squeezed to fit instead of scrolling sideways.
+  const measureW = fits >= 1 ? MEASURE_W : Math.max(150, containerW - FIRST_EXTRA_W - TIME_SIG_W - 40);
+  const perRow = Math.max(
+    1,
+    Math.min(MAX_MEASURES_PER_ROW, Math.floor((containerW - FIRST_EXTRA_W - TIME_SIG_W - 40) / MEASURE_W)),
+  );
+
+  useEffect(() => {
+    const el = host.current;
+    if (!el) return;
+    // Measure the parent: the host shrinks to its drawing, which would feed back into the layout.
+    const update = () => setContainerW((el.parentElement ?? el).clientWidth - 18);
+    update();
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  }, []);
 
   const origin = melody.notes.length > 0 ? Math.min(...melody.notes.map((n) => n.startSec)) : 0;
   const scored = useMemo(
@@ -56,14 +75,18 @@ export function ScoreView({ parts, melody, keyName, bpm, title }: Props) {
         const VF = await import("vexflow");
         if (cancelled) return;
         el.innerHTML = "";
+        if (containerW === 0) return; // wait for the first width measurement
         const measureCount = Math.max(0, ...scored.map((s) => s.measures.length));
         if (measureCount === 0) return;
-        const rows = Math.ceil(measureCount / MEASURES_PER_ROW);
-        const rowW = (n: number) => FIRST_EXTRA_W + n * MEASURE_W;
-        const width = rowW(Math.min(MEASURES_PER_ROW, measureCount)) + TIME_SIG_W + 20;
+        const rows = Math.ceil(measureCount / perRow);
+        const rowW = (n: number) => FIRST_EXTRA_W + n * measureW;
+        const width = rowW(Math.min(perRow, measureCount)) + TIME_SIG_W + 20;
         const systemH = scored.length * STAFF_H + SYSTEM_GAP;
         const renderer = new VF.Renderer(el, VF.Renderer.Backends.SVG);
         renderer.resize(width, rows * systemH + 20);
+        // VexFlow sizes the host div to the drawing; keep it as wide as its parent and let it scroll.
+        el.style.width = "100%";
+        el.style.maxWidth = "100%";
         const ctx = renderer.getContext();
 
         for (let r = 0; r < rows; r++) {
@@ -73,10 +96,10 @@ export function ScoreView({ parts, melody, keyName, bpm, title }: Props) {
             const restKey = part.bass ? "d/3" : "b/4";
             let x = 10;
             const flat: Array<{ note: InstanceType<typeof VF.StaveNote>; tie: boolean }> = [];
-            const first = r * MEASURES_PER_ROW;
-            for (let m = first; m < Math.min(measureCount, first + MEASURES_PER_ROW); m++) {
+            const first = r * perRow;
+            for (let m = first; m < Math.min(measureCount, first + perRow); m++) {
               const isFirst = m === first;
-              const w = MEASURE_W + (isFirst ? FIRST_EXTRA_W : 0) + (m === 0 ? TIME_SIG_W : 0);
+              const w = measureW + (isFirst ? FIRST_EXTRA_W : 0) + (m === 0 ? TIME_SIG_W : 0);
               const stave = new VF.Stave(x, y, w);
               if (isFirst) stave.addClef(clef).addKeySignature(sig);
               if (m === 0) stave.addTimeSignature("4/4");
@@ -120,7 +143,7 @@ export function ScoreView({ parts, melody, keyName, bpm, title }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [scored, sig]);
+  }, [scored, sig, perRow, containerW, measureW]);
 
   return (
     <section aria-label={`Sheet music for ${title}`} className="flex flex-col gap-2" data-testid="score">
@@ -132,7 +155,7 @@ export function ScoreView({ parts, melody, keyName, bpm, title }: Props) {
           Could not draw the score: {error}
         </p>
       )}
-      <div ref={host} className="overflow-x-auto rounded-lg border border-zinc-300 bg-white p-2 text-black" />
+      <div ref={host} className="w-full min-w-0 overflow-x-auto rounded-lg border border-zinc-300 bg-white p-2 text-black" />
     </section>
   );
 }

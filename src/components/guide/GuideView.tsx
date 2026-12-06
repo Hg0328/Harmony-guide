@@ -47,6 +47,7 @@ export function GuideView({ melody, singers, preset, ranges, backingFile = null,
   const baseParts = computed.kind === "ok" ? computed.result.parts : computed.parts;
   const [lyricsText, setLyricsText] = useState("");
   const [timbre, setTimbre] = useState<Timbre>("piano");
+  const [showScore, setShowScore] = useState(false);
   const [scoreBpm, setScoreBpm] = useState(() => Math.round(melody.bpm ?? 100));
   const syllables = useMemo(() => splitLyrics(lyricsText), [lyricsText]);
   const parts = useMemo(() => applyLyricsToParts(baseParts, melody, syllables), [baseParts, melody, syllables]);
@@ -194,24 +195,38 @@ export function GuideView({ melody, singers, preset, ranges, backingFile = null,
           <h3 id={`${uid}-score`} className="text-lg font-semibold">
             Sheet music
           </h3>
-          <label className="flex items-center gap-2 text-sm">
-            Notation tempo (♩ =)
-            <input
-              type="number"
-              min={30}
-              max={240}
-              value={scoreBpm}
-              onChange={(e) => setScoreBpm(Math.min(240, Math.max(30, Math.round(Number(e.target.value)) || 100)))}
-              className="min-h-11 w-24 rounded-md border border-zinc-400 bg-transparent px-2 dark:border-zinc-600"
-              data-testid="score-bpm"
-            />
-          </label>
+          <button
+            type="button"
+            className={btn}
+            aria-expanded={showScore}
+            aria-controls={`${uid}-score-body`}
+            onClick={() => setShowScore((v) => !v)}
+            data-testid="score-toggle"
+          >
+            {showScore ? "Hide sheet music" : "Show sheet music"}
+          </button>
         </div>
-        <p className="text-sm text-zinc-600 dark:text-zinc-400">
-          Notes are rounded to a sixteenth-note grid in 4/4 using this tempo; for uploaded songs the tempo is an
-          estimate, so adjust it until the rhythm looks right.
-        </p>
-        <ScoreView parts={parts} melody={melody} keyName={computed.kind === "ok" ? computed.result.key : melody.key} bpm={scoreBpm} title={melody.title} />
+        {showScore && (
+          <div id={`${uid}-score-body`} className="flex flex-col gap-3">
+            <label className="flex items-center gap-2 text-sm">
+              Notation tempo (♩ =)
+              <input
+                type="number"
+                min={30}
+                max={240}
+                value={scoreBpm}
+                onChange={(e) => setScoreBpm(Math.min(240, Math.max(30, Math.round(Number(e.target.value)) || 100)))}
+                className="min-h-11 w-24 rounded-md border border-zinc-400 bg-transparent px-2 dark:border-zinc-600"
+                data-testid="score-bpm"
+              />
+            </label>
+            <p className="text-sm text-zinc-600 dark:text-zinc-400">
+              Notes are rounded to a sixteenth-note grid in 4/4 using this tempo; for uploaded songs the tempo is an
+              estimate, so adjust it until the rhythm looks right.
+            </p>
+            <ScoreView parts={parts} melody={melody} keyName={computed.kind === "ok" ? computed.result.key : melody.key} bpm={scoreBpm} title={melody.title} />
+          </div>
+        )}
       </section>
 
       <fieldset className="flex flex-col gap-3 rounded-md border border-zinc-300 p-3 dark:border-zinc-700" data-testid="voice-options">

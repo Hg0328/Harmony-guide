@@ -419,12 +419,12 @@ export function usePlayer(
 
       const scheduler = createSegmentScheduler({ from: fromSec, loop: lp, duration, speed, t0 }, LOOKAHEAD_SEC, scheduleSegment);
       scheduler.pump(ctx.currentTime);
-      if (lp) {
-        pumpRef.current = setInterval(() => {
-          scheduler.pump(ctx.currentTime);
-          releaseFinished(ctx.currentTime);
-        }, PUMP_MS);
-      }
+      // Always keep pumping: the first segment starts after the count-in, and when that lead is longer than the
+      // lookahead it is only scheduled by a later pump (not only when looping).
+      pumpRef.current = setInterval(() => {
+        scheduler.pump(ctx.currentTime);
+        releaseFinished(ctx.currentTime);
+      }, PUMP_MS);
 
       playingRef.current = true;
       setPlaying(true);

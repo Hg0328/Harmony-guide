@@ -90,3 +90,17 @@ describe("loop lookahead scheduling", () => {
     for (const { seg, now: n } of seen.filter((e) => e.seg.index > 0)) expect(seg.at - n).toBeGreaterThan(0);
   });
 });
+
+describe("scheduler with a count-in longer than the lookahead", () => {
+  it("does not schedule the first segment at start, only on a later pump (so the pump must keep running)", () => {
+    const seen: number[] = [];
+    // Count-in of 2.4 s: segment 0 starts at t0 = now + 2.4, beyond the 1.5 s lookahead.
+    const s = createSegmentScheduler({ from: 0, loop: null, duration: 10, speed: 1, t0: 2.4 }, 1.5, (seg) => seen.push(seg.index));
+    s.pump(0);
+    expect(seen).toEqual([]);
+    s.pump(0.8);
+    expect(seen).toEqual([]);
+    s.pump(1.0);
+    expect(seen).toEqual([0]);
+  });
+});

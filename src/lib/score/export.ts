@@ -1,4 +1,4 @@
-import { drawScore, scoreLayout, type ScoreInput } from "./render";
+import { CHUNK_EXTRA_H, drawScore, scoreLayout, type ScoreInput } from "./render";
 import { jpegPagesToPdf, PDF_MARGIN, PDF_PAGE_H, PDF_PAGE_W, type PdfPage } from "./pdf";
 
 const HEADER_UNITS = 64; // title block height on the first page, in SVG units
@@ -24,8 +24,8 @@ export async function scoreToPdf(input: ScoreInput, title: string, subtitle: str
 
   const ptPerUnit = (PDF_PAGE_W - 2 * PDF_MARGIN) / layout.width;
   const pageContentUnits = (PDF_PAGE_H - 2 * PDF_MARGIN) / ptPerUnit;
-  const perFirst = Math.max(1, Math.floor((pageContentUnits - HEADER_UNITS) / layout.systemH));
-  const perOther = Math.max(1, Math.floor(pageContentUnits / layout.systemH));
+  const perFirst = Math.max(1, Math.floor((pageContentUnits - HEADER_UNITS - CHUNK_EXTRA_H) / layout.systemH));
+  const perOther = Math.max(1, Math.floor((pageContentUnits - CHUNK_EXTRA_H) / layout.systemH));
 
   const pages: PdfPage[] = [];
   let row = 0;

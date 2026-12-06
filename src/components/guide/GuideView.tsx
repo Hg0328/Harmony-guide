@@ -1,7 +1,7 @@
 "use client";
 
 import { useId, useMemo, useState } from "react";
-import { accompanimentNotes, chooseChords } from "@/lib/accompaniment/chords";
+import { accompanimentNotes, chordWindowsFromProgression } from "@/lib/accompaniment/chords";
 import { barLength, beatLength, type VoiceType } from "@/lib/harmony";
 import { parseKey } from "@/lib/harmony/theory";
 import { downloadPdf, scoreToPdf } from "@/lib/score/export";
@@ -85,8 +85,7 @@ export function GuideView({ melody, singers, preset, ranges, voiceTypes, backing
     [loopOn, originSec, from, to, barSec, lastEnd],
   );
 
-  // ---- chord accompaniment + sheet music (work in progress, reconnected to the new chord progression in step 5) ----
-  const [beatBpm, setBeatBpm] = useState(() => Math.round(melody.bpm ?? 100));
+  // ---- chord accompaniment + sheet music: both follow the chord progression the parts were voiced on ----
   const [accOn, setAccOn] = useState(false);
   const [accVol, setAccVol] = useState(0.6);
   const [pdfState, setPdfState] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
@@ -97,17 +96,11 @@ export function GuideView({ melody, singers, preset, ranges, voiceTypes, backing
     [backingFile, backingOn, backingVol, tempo],
   );
   const keyName = out?.key ?? melody.key;
-  const accOrigin = useMemo(
-    () => (melody.notes.length > 0 ? Math.min(...melody.notes.map((n) => n.startSec)) : 0),
-    [melody],
-  );
-  const chords = useMemo(
-    () => chooseChords(melody.notes, keyName, beatBpm, { originSec: accOrigin }),
-    [melody, keyName, beatBpm, accOrigin],
-  );
+  const beatBpm = Math.round(60 / beatSec);
+  const chords = useMemo(() => chordWindowsFromProgression(out?.chords ?? []), [out]);
   const accNotes = useMemo(
-    () => (accOn ? accompanimentNotes(chords, beatBpm, timbre === "guitar" ? "guitar" : "piano") : []),
-    [accOn, chords, beatBpm, timbre],
+    () => (accOn ? accompanimentNotes(chords, beatSongSec, timbre === "guitar" ? "guitar" : "piano") : []),
+    [accOn, chords, beatSongSec, timbre],
   );
   const solfegeKey = useMemo(() => {
     const k = parseKey(keyName) ?? { tonic: 0, mode: "major" as const };
@@ -136,13 +129,14 @@ export function GuideView({ melody, singers, preset, ranges, voiceTypes, backing
       const bytes = await scoreToPdf(
         {
           parts,
-          originSec: accOrigin,
+          originSec,
           keyName,
-          bpm: beatBpm,
-          chords: accOn ? chords.map((c) => ({ beat: Math.round((c.startSec - accOrigin) / (60 / beatBpm)), name: c.name })) : undefined,
+          bpm: 60 / beatSec,
+          meter,
+          chords: out ? out.chords.map((c) => ({ beat: c.startBeat, name: c.symbol })) : undefined,
         },
         melody.title,
-        `${keyName ?? "Key unknown"} · 4/4 · ♩ = ${beatBpm} · ${parts.map((p) => p.label).join(" / ")}`,
+        `${keyName ?? "Key unknown"} · ${meter.numerator}/${meter.denominator} · ♩ = ${beatBpm} · ${parts.map((p) => p.label).join(" / ")}`,
       );
       downloadPdf(bytes, `${melody.title.replace(/[\\/:*?"<>|]+/g, "_") || "score"}.pdf`);
       setPdfState({ busy: false, error: null });
@@ -518,31 +512,19 @@ export function GuideView({ melody, singers, preset, ranges, voiceTypes, backing
       </fieldset>
 
       <details className={panel} data-testid="accompaniment">
-        <summary className="cursor-pointer text-base font-medium">반주와 악보 PDF (개발 중 — 5단계에서 위 코드 진행과 연결해요)</summary>
+        <summary className="cursor-pointer text-base font-medium">코드 반주와 악보 PDF (위 코드 진행 그대로)</summary>
         <div className="mt-3 flex flex-wrap items-center gap-3">
           <label className="flex min-h-11 items-center gap-2 text-base">
             <input type="checkbox" checked={accOn} onChange={(e) => setAccOn(e.target.checked)} className="h-5 w-5" />
-            코드 반주 재생 (박마다 베이스 + 코드)
+            코드 반주 재생 (코드마다 베이스 + 박마다 코드)
           </label>
           <label className="flex items-center gap-2 text-base">
             반주 볼륨
             <input type="range" min={0} max={1} step={0.05} value={accVol} onChange={(e) => setAccVol(Number(e.target.value))} aria-valuetext={`${Math.round(accVol * 100)}퍼센트`} className="h-11 w-28" />
           </label>
-          <label className="flex items-center gap-2 text-base">
-            반주·악보 템포 (♩ =)
-            <input
-              type="number"
-              min={30}
-              max={240}
-              value={beatBpm}
-              onChange={(e) => setBeatBpm(Math.min(240, Math.max(30, Math.round(Number(e.target.value)) || 100)))}
-              className={`${field} w-24`}
-              data-testid="beat-bpm"
-            />
-          </label>
-          {accOn && chords.length > 0 && (
+          {chords.length > 0 && (
             <p className={`w-full ${mutedText}`} data-testid="chord-list">
-              반주 코드(2박씩): {chords.map((c) => c.name).join(" ")}
+              코드 진행({meter.numerator}/{meter.denominator}박자, 피아노 롤의 코드 이름과 같아요): {chords.map((c) => c.name).join(" ")}
             </p>
           )}
           <div className="flex w-full flex-wrap items-center gap-3">

@@ -1,6 +1,7 @@
 import type { HarmonyPart, Note, ThreeVoicePreset, VoiceRole } from "@/lib/types";
 import { CHORD_SETS, chooseProgression, chordPcs, type ChordDef, type SegmentInfo } from "./chords";
 import { cleanMelody, type Adjustment } from "./clean";
+import { spellMidi, vexKeySignature } from "@/lib/score/spelling";
 import { SCALES, detectKey, formatKey, parseKey, type ParsedKey } from "./theory";
 import { voiceParts, type Slot, type VoicePart } from "./voicing";
 
@@ -112,7 +113,11 @@ export interface HarmonizeOutput {
 }
 
 const TOL = 0.2;
-const NAMES = ["C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
+/** Root name spelled in the key (so A major shows C#m, not Dbm). */
+function chordLetter(pc: number, keySig: string): string {
+  const l = spellMidi(48 + pc, keySig).key.split("/")[0];
+  return l[0].toUpperCase() + l.slice(1);
+}
 const pcOf = (m: number): number => ((Math.round(m) % 12) + 12) % 12;
 
 export function beatLength(m: Meter): number {
@@ -431,6 +436,7 @@ export function generateHarmony(input: HarmonizeInput): HarmonizeOutput {
     })),
   ];
 
+  const keySig = vexKeySignature(keyName);
   const chords: ChordSegment[] = segs.map((seg, i) => {
     const c = progression[i];
     const pcs = chordPcs(c, parsed.tonic) as [number, number, number];
@@ -443,7 +449,7 @@ export function generateHarmony(input: HarmonizeInput): HarmonizeOutput {
       measure: Math.floor((seg.start + TOL) / bar) + 1,
       beatInMeasure: Math.floor((((seg.start + TOL) % bar) / beatLen)) + 1,
       roman: c.roman,
-      symbol: `${NAMES[pcs[0]]}${minor ? "m" : ""}`,
+      symbol: `${chordLetter(pcs[0], keySig)}${minor ? "m" : ""}`,
       rootPc: pcs[0],
       pcs,
     };

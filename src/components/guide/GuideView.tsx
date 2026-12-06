@@ -9,7 +9,7 @@ import type { Melody, ThreeVoicePreset } from "@/lib/types";
 import { KEY_CHOICES, computeGuide } from "./guideCompute";
 import { partColor, partLabel } from "./labels";
 import { PartRoll, type RollView } from "./PartRoll";
-import { PLAY_MODES, accompanimentGain, activeNoteIndex, midiToName, mixForMode, partGain, type PlayMode } from "./playerMath";
+import { BACKING_DEFAULT_SLIDER, PLAY_MODES, accompanimentGain, activeNoteIndex, midiToName, mixForMode, partGain, type PlayMode } from "./playerMath";
 import { solfege } from "./solfege";
 import { usePlayer, type Timbre } from "./usePlayer";
 import { applyLyricsToParts, splitLyrics } from "./voice";
@@ -91,7 +91,7 @@ export function GuideView({ melody, singers, preset, ranges, voiceTypes, backing
   const [pdfSolfege, setPdfSolfege] = useState(false);
   const [pdfState, setPdfState] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
   const [backingOn, setBackingOn] = useState(true);
-  const [backingVol, setBackingVol] = useState(0.8);
+  const [backingVol, setBackingVol] = useState(BACKING_DEFAULT_SLIDER);
   const backing = useMemo(
     () => (backingFile && backingOn && tempo === 1 ? { file: backingFile, volume: backingVol } : null),
     [backingFile, backingOn, backingVol, tempo],
@@ -482,9 +482,11 @@ export function GuideView({ melody, singers, preset, ranges, voiceTypes, backing
             올린 곡을 파트 뒤에서 함께 재생
           </label>
           <label className="flex items-center gap-2 text-base">
-            볼륨
-            <input type="range" min={0} max={1} step={0.05} value={backingVol} onChange={(e) => setBackingVol(Number(e.target.value))} aria-valuetext={`${Math.round(backingVol * 100)}퍼센트`} className="h-11 w-32" />
+            원곡 음량
+            <input type="range" min={0} max={1} step={0.05} value={backingVol} onChange={(e) => setBackingVol(Number(e.target.value))} aria-valuetext={`${Math.round(backingVol * 100)}퍼센트`} className="h-11 w-32" data-testid="backing-vol" />
+            <span className="tabular-nums" aria-hidden="true">{Math.round(backingVol * 100)}%</span>
           </label>
+          <p className={mutedText}>올리는 순간 원곡의 크기를 재서 목소리 파트보다 8dB 작게 맞춰요. 50%가 그 기준이고, 100%는 +6dB예요.</p>
           {tempo !== 1 && <p className={mutedText}>원곡 소리는 템포 100%에서만 나와요.</p>}
           {player.backingError && (
             <p role="alert" className="text-base text-red-800 dark:text-red-200">

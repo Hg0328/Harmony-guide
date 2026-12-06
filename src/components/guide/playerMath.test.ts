@@ -98,3 +98,30 @@ describe("softClip", () => {
     expect(softClip(-100)).toBeCloseTo(-OUTPUT_CEILING, 6);
   });
 });
+
+describe("original-track normalization", () => {
+  const sine = (amp: number, n: number) => Float32Array.from({ length: n }, (_, i) => amp * Math.sin(i * 0.3));
+  it("measures gated RMS and ignores silence", async () => {
+    const { gatedRmsDb } = await import("./playerMath");
+    const sr = 1000;
+    const loud = sine(0.5, 4000); // RMS 0.354 -> -9.0 dBFS
+    const withSilence = new Float32Array(8000);
+    withSilence.set(loud, 2000);
+    expect(gatedRmsDb([loud], sr)).toBeCloseTo(-9.03, 1);
+    expect(gatedRmsDb([withSilence], sr)).toBeCloseTo(-9.03, 1);
+    expect(gatedRmsDb([new Float32Array(4000)], sr)).toBeNull();
+  });
+  it("brings any level to the target and clamps extreme ones", async () => {
+    const { backingNormalizeGain, BACKING_TARGET_RMS_DB } = await import("./playerMath");
+    expect(20 * Math.log10(backingNormalizeGain(-8.5)) + -8.5).toBeCloseTo(BACKING_TARGET_RMS_DB, 6);
+    expect(backingNormalizeGain(null)).toBe(1);
+    expect(backingNormalizeGain(-80)).toBeCloseTo(8, 6);
+    expect(backingNormalizeGain(10)).toBeCloseTo(0.03, 6);
+  });
+  it("slider: silent at 0, reference at 50%, +6 dB at 100%", async () => {
+    const { backingSliderGain } = await import("./playerMath");
+    expect(backingSliderGain(0)).toBe(0);
+    expect(backingSliderGain(0.5)).toBeCloseTo(1, 9);
+    expect(20 * Math.log10(backingSliderGain(1))).toBeCloseTo(6, 9);
+  });
+});

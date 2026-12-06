@@ -134,7 +134,7 @@ export const MASTER_CEILING_DB = -2;
 
 /** Hard output ceiling: samples never exceed this (-1 dBFS); linear up to KNEE, then a smooth tanh shoulder. */
 export const OUTPUT_CEILING = Math.pow(10, -1 / 20);
-const CLIP_KNEE = 0.7;
+const CLIP_KNEE = 0.8; // about -1.9 dBFS, just above the ceiling compressor's threshold (-2 dBFS)
 
 /** Transfer curve of the final soft clipper: identity below the knee, smooth approach to OUTPUT_CEILING above it. */
 export function softClip(x: number): number {
@@ -161,4 +161,53 @@ export function accompanimentGain(slider: number): number {
   if (slider <= 0) return 0;
   const db = (slider * 100 - 70) * ACCOMPANIMENT_DB_PER_PERCENT;
   return ACCOMPANIMENT_GAIN_AT_70 * Math.pow(10, db / 20);
+}
+
+/**
+ * Original-track level. A commercial master is far louder than the synthesized parts (about -8 LUFS), so on
+ * upload its level is measured and the track is scaled to BACKING_TARGET_RMS_DB, 8 dB under three voices
+ * (about -16 dBFS RMS after the master chain; at 6 dB under, the summed peaks reached the output ceiling).
+ * The slider then moves it around that reference.
+ */
+export const BACKING_TARGET_RMS_DB = -24;
+/** Slider default: the reference level. 100% is +6 dB, 0% is silent. */
+export const BACKING_DEFAULT_SLIDER = 0.5;
+const BACKING_DB_PER_PERCENT = 0.12;
+const BACKING_NORM_MIN_GAIN = 0.03; // -30 dB
+const BACKING_NORM_MAX_GAIN = 8; // +18 dB
+
+/**
+ * Loudness of a decoded track in dBFS: mean power over 400 ms blocks, ignoring blocks under -50 dBFS and then
+ * blocks more than 10 dB under the mean of the rest (the gating of ITU-R BS.1770, without its K-weighting, so this
+ * is an RMS estimate and not LUFS). Returns null when nothing passes the gate (silence).
+ */
+export function gatedRmsDb(channels: readonly Float32Array[], sampleRate: number): number | null {
+  if (channels.length === 0) return null;
+  const block = Math.max(1, Math.round(0.4 * sampleRate));
+  const powers: number[] = [];
+  for (let s = 0; s + block <= channels[0].length; s += block) {
+    let sum = 0;
+    for (const ch of channels) for (let i = s; i < s + block; i++) sum += ch[i] * ch[i];
+    powers.push(sum / (block * channels.length));
+  }
+  if (powers.length === 0) return null;
+  const abs = powers.filter((p) => p > 1e-5); // -50 dBFS
+  if (abs.length === 0) return null;
+  const mean1 = abs.reduce((a, b) => a + b, 0) / abs.length;
+  const rel = abs.filter((p) => p >= mean1 * 0.1);
+  const mean2 = rel.reduce((a, b) => a + b, 0) / rel.length;
+  return 10 * Math.log10(mean2);
+}
+
+/** Gain that brings a track measured at `levelDb` to BACKING_TARGET_RMS_DB (limited to -30..+18 dB). */
+export function backingNormalizeGain(levelDb: number | null): number {
+  if (levelDb === null) return 1;
+  const g = Math.pow(10, (BACKING_TARGET_RMS_DB - levelDb) / 20);
+  return Math.min(BACKING_NORM_MAX_GAIN, Math.max(BACKING_NORM_MIN_GAIN, g));
+}
+
+/** Slider position (0-1) to gain on top of the normalization: 0 is silent, 50% is 1, 100% is +6 dB. */
+export function backingSliderGain(slider: number): number {
+  if (slider <= 0) return 0;
+  return Math.pow(10, ((slider * 100 - BACKING_DEFAULT_SLIDER * 100) * BACKING_DB_PER_PERCENT) / 20);
 }

@@ -5,7 +5,7 @@
 // 150 bpm sixteenth-note melody at 32 kHz (so the AudioContext has to resample), uploads each through the real
 // upload tab, plays it on a real-time AudioContext with the original sound on and off, and measures
 //   - master limiter gain reduction (DynamicsCompressorNode.reduction, dB),
-//   - peak at the input of the final soft clipper (linear; the clipper is transparent below 0.7),
+//   - peak at the input of the final soft clipper (linear; the clipper is transparent below its 0.8 knee),
 //   - waveform clicks at the output (spikes of the second difference, relative to its typical size).
 // A case passes when the limiter reduces by at most 3 dB, the clipper input stays below its knee, and clicks do
 // not exceed the Twinkle baseline.
@@ -113,6 +113,13 @@ const FILES = {
 
 // ---- measurement hooks ----------------------------------------------------------------------------------------
 function installTap() {
+  // Phones run the AudioContext at 48 kHz; force it so uploads of other rates are resampled like on a phone.
+  const BaseAC = window.AudioContext;
+  window.AudioContext = class extends BaseAC {
+    constructor(opts) {
+      super({ ...opts, sampleRate: 48000 });
+    }
+  };
   const t = (window.__tap = { comps: [], clipIn: null, out: null, red: [], clipPeaks: [], clicks: [], sr: 0 });
   const origCreate = BaseAudioContext.prototype.createDynamicsCompressor;
   BaseAudioContext.prototype.createDynamicsCompressor = function () {
@@ -160,6 +167,15 @@ function installTap() {
 }
 
 async function toGuide(page, file) {
+  if (!file) {
+    // Baseline: the built-in song, no uploaded audio.
+    await page.click('label:has-text("Twinkle")');
+    await page.click('[data-testid="next"]');
+    await page.click('label:has-text("3명")');
+    for (let i = 0; i < 3; i++) await page.click('[data-testid="next"]');
+    await page.waitForSelector('[data-testid="timbre"]');
+    return;
+  }
   await page.click('button[role="tab"]:has-text("음원 올리기")');
   await page.setInputFiles('input[type="file"]', { name: file.name, mimeType: file.mimeType, buffer: file.buffer });
   await page.waitForSelector('[data-testid="upload-status"]:has-text("뽑았어요")', { timeout: 150000 });
@@ -173,18 +189,25 @@ async function measure(browser, file, backingOn, { countIn = false } = {}) {
   await page.addInitScript(installTap);
   await page.goto(URL, { waitUntil: "networkidle" });
   await toGuide(page, file);
-  const box = page.locator('[data-testid="backing"] input[type="checkbox"]');
-  if ((await box.isChecked()) !== backingOn) await (backingOn ? box.check() : box.uncheck());
+  if (file) {
+    const box = page.locator('[data-testid="backing"] input[type="checkbox"]');
+    if ((await box.isChecked()) !== backingOn) await (backingOn ? box.check() : box.uncheck());
+  }
   const cin = page.locator('[data-testid="count-in"]');
   if ((await cin.isChecked()) !== countIn) await (countIn ? cin.check() : cin.uncheck());
   await page.click('[data-testid="play"]');
   await page.waitForTimeout(12000);
   const t = await page.evaluate(() => ({ red: window.__tap.red, clipPeaks: window.__tap.clipPeaks, clicks: window.__tap.clicks, sr: window.__tap.sr }));
   await ctx.close();
-  const maxRed = Math.min(0, ...t.red);
-  const frac3 = t.red.filter((r) => r < -3).length / Math.max(1, t.red.length);
+  // The first 1.5 s of any playback show a start-up reduction that decays within about a second (also with the
+  // built-in voices alone), so it is reported separately and the limit applies to the steady state after it.
+  const settle = 15;
+  const steady = t.red.slice(settle);
+  const maxRed = Math.min(0, ...steady);
+  const frac3 = steady.filter((r) => r < -3).length / Math.max(1, steady.length);
   return {
     sampleRate: t.sr,
+    startupReductionDb: +Math.min(0, ...t.red.slice(0, settle)).toFixed(1),
     maxReductionDb: +maxRed.toFixed(1),
     fractionOver3dB: +frac3.toFixed(2),
     clipInputPeak: +Math.max(0, ...t.clipPeaks).toFixed(2),
@@ -196,11 +219,12 @@ await waitForServer();
 const browser = await chromium.launch({ args: ["--autoplay-policy=no-user-gesture-required"] });
 console.log("test tracks:", JSON.stringify({ loud: FILES.loud.stats, fast: FILES.fast.stats }));
 let failed = 0;
-const CLICK_LIMIT = Number(process.env.CLICK_LIMIT ?? 60);
-for (const [key, file] of Object.entries(FILES)) {
-  for (const backingOn of [true, false]) {
+const CLICK_LIMIT = Number(process.env.CLICK_LIMIT ?? 20);
+const CASES = [["twinkle (baseline, no upload)", null], ...Object.entries(FILES)];
+for (const [key, file] of CASES) {
+  for (const backingOn of file ? [true, false] : [false]) {
     const r = await measure(browser, file, backingOn);
-    const ok = r.maxReductionDb >= -3 && r.clipInputPeak <= 0.7 && r.maxClickRatio <= CLICK_LIMIT;
+    const ok = r.maxReductionDb >= -3 && r.clipInputPeak <= 0.8 && r.maxClickRatio <= CLICK_LIMIT;
     if (!ok) failed++;
     console.log(`${ok ? "ok  " : "FAIL"} ${key} original=${backingOn ? "on " : "off"} ${JSON.stringify(r)}`);
   }

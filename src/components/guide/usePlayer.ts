@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { HarmonyPart } from "@/lib/types";
-import { MASTER_CEILING_DB, MASTER_HEADROOM_DB, softClipCurve, midiToFreq, panFor, partGain, timbreMakeup, totalDuration, type MixState } from "./playerMath";
+import { backingNormalizeGain, backingSliderGain, gatedRmsDb, MASTER_CEILING_DB, MASTER_HEADROOM_DB, softClipCurve, midiToFreq, panFor, partGain, timbreMakeup, totalDuration, type MixState } from "./playerMath";
 import { activeLoop, computePlayhead, countInSeconds, createSegmentScheduler, segmentEnd, type Loop, type Segment } from "./playback";
 import { instrumentBuffer } from "./instruments";
 import { FORMANTS, vowelFor } from "./voice";
@@ -102,6 +102,8 @@ export function usePlayer(
   const tempoRef = useRef(tempo);
   const mixRef = useRef(mix);
   const backingBufRef = useRef<AudioBuffer | null>(null);
+  /** Gain that normalizes the uploaded track to the reference level (measured once per file). */
+  const backingNormRef = useRef(1);
   const backingFileRef = useRef<Blob | null>(null);
   const backingSrcsRef = useRef<AudioBufferSourceNode[]>([]);
   const pumpRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -126,6 +128,16 @@ export function usePlayer(
         const buf = await ctx.decodeAudioData(await backingFile.arrayBuffer());
         if (!cancelled) {
           backingBufRef.current = buf;
+          backingNormRef.current = backingNormalizeGain(
+            gatedRmsDb(Array.from({ length: buf.numberOfChannels }, (_, c) => buf.getChannelData(c)), buf.sampleRate),
+          );
+          if (backingGainRef.current && backingRef.current) {
+            backingGainRef.current.gain.setTargetAtTime(
+              backingSliderGain(backingRef.current.volume) * backingNormRef.current,
+              ctx.currentTime,
+              0.015,
+            );
+          }
           setBackingError(null);
         }
       } catch (e) {
@@ -142,7 +154,7 @@ export function usePlayer(
     backingRef.current = backing;
     const ctx = ctxRef.current;
     if (ctx && backingGainRef.current && backing) {
-      backingGainRef.current.gain.setTargetAtTime(backing.volume, ctx.currentTime, 0.015);
+      backingGainRef.current.gain.setTargetAtTime(backingSliderGain(backing.volume) * backingNormRef.current, ctx.currentTime, 0.015);
     }
   }, [backing]);
 
@@ -268,7 +280,7 @@ export function usePlayer(
       let backingGain: GainNode | null = null;
       if (buf && bk && speed === 1) {
         backingGain = ctx.createGain();
-        backingGain.gain.value = bk.volume;
+        backingGain.gain.value = backingSliderGain(bk.volume) * backingNormRef.current;
         backingGain.connect(bus);
         backingGainRef.current = backingGain;
       }
@@ -293,9 +305,17 @@ export function usePlayer(
         if (buf && bk && backingGain && fromS < buf.duration) {
           const src = ctx.createBufferSource();
           src.buffer = buf;
-          src.connect(backingGain);
+          // Short fades at both ends: a hard start/stop inside the track (loop boundary, seek) is a click.
+          const stopAt = Math.min(segEnd, tS + (buf.duration - fromS));
+          const fade = Math.min(0.01, Math.max(0, (stopAt - tS) / 2));
+          const sg = ctx.createGain();
+          sg.gain.setValueAtTime(0, tS);
+          sg.gain.linearRampToValueAtTime(1, tS + fade);
+          sg.gain.setValueAtTime(1, stopAt - fade);
+          sg.gain.linearRampToValueAtTime(0, stopAt);
+          src.connect(sg).connect(backingGain);
           src.start(tS, fromS);
-          src.stop(Math.min(segEnd, tS + (buf.duration - fromS)));
+          src.stop(stopAt);
           backingSrcsRef.current.push(src);
         }
         parts.forEach((part, i) => {

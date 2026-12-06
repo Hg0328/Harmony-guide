@@ -52,7 +52,10 @@ export function GuideView({ melody, singers, preset, ranges, voiceTypes, backing
   }, [computed, melody, syllables]);
 
   // ---- playback state ----
-  const [timbre, setTimbre] = useState<Timbre>("choir");
+  // 소리: "아~" choir (default) / solfege sung by the same synthesizer / an instrument.
+  const [sound, setSound] = useState<"choir" | "solfege" | "instrument">("choir");
+  const [instrument, setInstrument] = useState<Timbre>("mixed");
+  const timbre: Timbre = sound === "instrument" ? instrument : sound;
   const [tempo, setTempo] = useState(1);
   const [mode, setMode] = useState<PlayMode>("all");
   const [mine, setMine] = useState(Math.min(1, singers - 1));
@@ -106,6 +109,10 @@ export function GuideView({ melody, singers, preset, ranges, voiceTypes, backing
     () => (accOn ? accompanimentNotes(chords, beatBpm, timbre === "guitar" ? "guitar" : "piano") : []),
     [accOn, chords, beatBpm, timbre],
   );
+  const solfegeKey = useMemo(() => {
+    const k = parseKey(keyName) ?? { tonic: 0, mode: "major" as const };
+    return { tonicPc: k.tonic, mode: k.mode };
+  }, [keyName]);
   const playParts = useMemo(
     () => (accNotes.length > 0 ? [...parts, { role: "bass" as const, label: "Chords", notes: accNotes }] : parts),
     [parts, accNotes],
@@ -117,8 +124,9 @@ export function GuideView({ melody, singers, preset, ranges, voiceTypes, backing
       countInBeats: countIn ? countInBeats : 0,
       beatSongSec,
       loop,
+      solfegeKey: solfegeKey,
     }),
-    [accNotes, parts, accVol, countIn, countInBeats, beatSongSec, loop],
+    [accNotes, parts, accVol, countIn, countInBeats, beatSongSec, loop, solfegeKey],
   );
   const player = usePlayer(playParts, mix, tempo, backing ?? (backingFile ? { file: backingFile, volume: 0 } : null), timbre, extras);
 
@@ -380,16 +388,25 @@ export function GuideView({ melody, singers, preset, ranges, voiceTypes, backing
             시작 전 1마디 카운트인
           </label>
           <label className="flex flex-wrap items-center gap-2 text-base">
-            음색
-            <select value={timbre} onChange={(e) => setTimbre(e.target.value as Timbre)} className={field} data-testid="timbre">
-              <option value="choir" className="text-black">아~ 합창 (기본)</option>
-              <option value="mixed" className="text-black">파트마다 다르게</option>
-              <option value="piano" className="text-black">피아노</option>
-              <option value="guitar" className="text-black">기타</option>
-              <option value="voice" className="text-black">목소리(모음)</option>
-              <option value="tone" className="text-black">단순 음</option>
+            소리
+            <select value={sound} onChange={(e) => setSound(e.target.value as typeof sound)} className={field} data-testid="timbre">
+              <option value="choir" className="text-black">아~ (합창, 기본)</option>
+              <option value="solfege" className="text-black">계이름 (합성)</option>
+              <option value="instrument" className="text-black">악기</option>
             </select>
           </label>
+          {sound === "instrument" && (
+            <label className="flex flex-wrap items-center gap-2 text-base">
+              악기
+              <select value={instrument} onChange={(e) => setInstrument(e.target.value as Timbre)} className={field} data-testid="instrument">
+                <option value="mixed" className="text-black">파트마다 다르게</option>
+                <option value="piano" className="text-black">피아노</option>
+                <option value="guitar" className="text-black">기타</option>
+                <option value="voice" className="text-black">목소리(모음)</option>
+                <option value="tone" className="text-black">단순 음</option>
+              </select>
+            </label>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">

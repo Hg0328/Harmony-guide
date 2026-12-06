@@ -30,12 +30,81 @@ export const CHOIR = {
   harmonyLevel: 0.8,
 } as const;
 
+export type Formants = readonly [number, number, number];
+
+/**
+ * Vowel formants (Hz, F1-F3) for the solfege voice, female-range base values; male-range parts are scaled down.
+ * PROVISIONAL (출처 확인 필요): ㅏ is the /a/ value used for the "아~" choir; ㅗ, ㅔ and ㅣ are the rounded values of
+ * the kind commonly quoted for adult voices that voice.ts already uses. They are NOT yet taken from a Korean
+ * adult-speaker study; replace them here once a citable table is confirmed.
+ */
+export const KOREAN_VOWELS = {
+  ㅏ: [700, 1200, 2600],
+  ㅗ: [450, 800, 2830],
+  ㅔ: [400, 1700, 2600],
+  ㅣ: [270, 2140, 2950],
+} as const satisfies Record<string, Formants>;
+export type KoreanVowel = keyof typeof KOREAN_VOWELS;
+export const KOREAN_VOWELS_SOURCE = "확인 필요";
+
+/** Movable-do syllable -> sung vowel (도·솔=ㅗ, 레=ㅔ, 미·시=ㅣ, 파·라=ㅏ). Sharps use the base syllable. */
+export const SOLFEGE_VOWEL: Record<string, KoreanVowel> = { 도: "ㅗ", 레: "ㅔ", 미: "ㅣ", 파: "ㅏ", 솔: "ㅗ", 라: "ㅏ", 시: "ㅣ" };
+const SOLFEGE_ONSET: Record<string, Consonant["kind"]> = { 도: "flap", 레: "flap", 미: "nasal", 파: "burst", 솔: "fricative", 라: "flap", 시: "fricative" };
+
+export interface Consonant {
+  /** flap = ㄷ·ㄹ short voiced tap, nasal = ㅁ hum, burst = ㅍ, fricative = ㅅ noise. */
+  kind: "flap" | "nasal" | "burst" | "fricative";
+  /** Seconds, at most 0.05. */
+  dur: number;
+  /** Relative level against the vowel peak. */
+  level: number;
+}
+
+const CONSONANTS: Record<Consonant["kind"], Consonant> = {
+  flap: { kind: "flap", dur: 0.025, level: 0.45 },
+  nasal: { kind: "nasal", dur: 0.045, level: 0.7 },
+  burst: { kind: "burst", dur: 0.02, level: 0.6 },
+  fricative: { kind: "fricative", dur: 0.045, level: 0.35 },
+};
+
+export function baseSyllable(syl: string): string {
+  return syl.replace("#", "");
+}
+export function vowelOfSyllable(syl: string): KoreanVowel {
+  return SOLFEGE_VOWEL[baseSyllable(syl)] ?? "ㅏ";
+}
+export function consonantOfSyllable(syl: string): Consonant {
+  return CONSONANTS[SOLFEGE_ONSET[baseSyllable(syl)] ?? "flap"];
+}
+
 export interface ChoirItem {
   midi: number;
   /** Audio-context start/end times. */
   on: number;
   off: number;
   lyric?: string;
+  /** Solfege mode: base formants of this note's vowel (default: the "아~" vowel). */
+  formants?: Formants;
+  /** Solfege mode: a new syllable starts here (consonant + vowel change). */
+  consonant?: Consonant;
+}
+
+/**
+ * Solfege mode: which notes start a new syllable and what they are called. With lyrics, a new syllable begins at every
+ * note that carries a lyric; without lyrics, whenever the solfege name changes. Notes inside a syllable keep its vowel.
+ */
+export function markSyllables(
+  notes: ReadonlyArray<{ midi: number; lyric?: string }>,
+  nameOf: (midi: number) => string,
+): Array<{ syl: string; start: boolean }> {
+  const hasLyrics = notes.some((n) => !continuesSyllable(n.lyric));
+  const out: Array<{ syl: string; start: boolean }> = [];
+  notes.forEach((n, i) => {
+    const name = nameOf(n.midi);
+    const start = i === 0 || (hasLyrics ? !continuesSyllable(n.lyric) : baseSyllable(name) !== baseSyllable(out[i - 1].syl));
+    out.push({ syl: start ? name : out[i - 1].syl, start });
+  });
+  return out;
 }
 
 /** A lyric that continues the previous syllable (melisma): empty, "-" or "_". */
@@ -43,13 +112,17 @@ export function continuesSyllable(lyric: string | undefined): boolean {
   return lyric === undefined || lyric.trim() === "" || lyric.trim() === "-" || lyric.trim() === "_";
 }
 
-/** Group time-ordered items into legato chains: touching notes of one syllable at different pitches. */
-export function planChains(items: readonly ChoirItem[]): ChoirItem[][] {
+/**
+ * Group time-ordered items into legato chains: touching notes at different pitches. By default only notes of one
+ * syllable join; with `acrossSyllables` (solfege voice) a syllable change glides into the next vowel instead.
+ */
+export function planChains(items: readonly ChoirItem[], acrossSyllables = false): ChoirItem[][] {
   const chains: ChoirItem[][] = [];
   for (const it of items) {
     const chain = chains[chains.length - 1];
     const prev = chain?.[chain.length - 1];
-    if (prev && Math.abs(it.on - prev.off) <= CHOIR.joinGapSec && it.midi !== prev.midi && continuesSyllable(it.lyric)) chain.push(it);
+    const joins = acrossSyllables ? true : continuesSyllable(it.lyric);
+    if (prev && Math.abs(it.on - prev.off) <= CHOIR.joinGapSec && it.midi !== prev.midi && joins) chain.push(it);
     else chains.push([it]);
   }
   return chains;
@@ -84,6 +157,82 @@ export function envelopePoints(chain: readonly ChoirItem[], peak: number): Array
   ];
 }
 
+/** Formant move between two syllables (seconds). */
+export const FORMANT_GLIDE_SEC = 0.04;
+
+let noiseCache: WeakMap<BaseAudioContext, AudioBuffer> | null = null;
+function noiseBuffer(ctx: BaseAudioContext): AudioBuffer {
+  noiseCache ??= new WeakMap();
+  let b = noiseCache.get(ctx);
+  if (!b) {
+    b = ctx.createBuffer(1, Math.ceil(ctx.sampleRate * 0.1), ctx.sampleRate);
+    const d = b.getChannelData(0);
+    let seed = 12345; // deterministic noise
+    for (let i = 0; i < d.length; i++) {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      d[i] = (seed / 0xffffffff) * 2 - 1;
+    }
+    noiseCache.set(ctx, b);
+  }
+  return b;
+}
+
+/** Short consonant (<= 50 ms) laid over the start of a syllable. */
+function buildConsonant(ctx: AudioContext, dest: AudioNode, it: ChoirItem, peak: number): AudioNode[] {
+  const c = it.consonant as Consonant;
+  const out = ctx.createGain();
+  out.connect(dest);
+  const t = it.on;
+  const amp = peak * c.level;
+  out.gain.setValueAtTime(0, t);
+  out.gain.linearRampToValueAtTime(amp, t + Math.min(0.006, c.dur / 3));
+  out.gain.linearRampToValueAtTime(0, t + c.dur);
+  const nodes: AudioNode[] = [out];
+  if (c.kind === "nasal") {
+    // ㅁ: a low hum at the note's pitch.
+    const osc = ctx.createOscillator();
+    osc.type = "sawtooth";
+    osc.frequency.value = 440 * Math.pow(2, (it.midi - 69) / 12);
+    const lp = ctx.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.frequency.value = 350;
+    osc.connect(lp).connect(out);
+    osc.start(t);
+    osc.stop(t + c.dur + 0.01);
+    nodes.push(osc, lp);
+    return nodes;
+  }
+  const noise = ctx.createBufferSource();
+  noise.buffer = noiseBuffer(ctx);
+  const filt = ctx.createBiquadFilter();
+  if (c.kind === "fricative") {
+    // ㅅ: high-frequency hiss.
+    filt.type = "highpass";
+    filt.frequency.value = 5000;
+  } else {
+    // ㄷ·ㄹ: a mid-high tap; ㅍ: a lower, softer pop.
+    filt.type = "bandpass";
+    filt.frequency.value = c.kind === "flap" ? 3000 : 1200;
+    filt.Q.value = 0.8;
+  }
+  noise.connect(filt).connect(out);
+  noise.start(t);
+  noise.stop(t + c.dur + 0.01);
+  nodes.push(noise, filt);
+  if (c.kind === "flap") {
+    // Voiced tap: a short pitched thump under the click.
+    const osc = ctx.createOscillator();
+    osc.frequency.value = 440 * Math.pow(2, (it.midi - 69) / 12);
+    const g = ctx.createGain();
+    g.gain.value = 0.5;
+    osc.connect(g).connect(out);
+    osc.start(t);
+    osc.stop(t + c.dur + 0.01);
+    nodes.push(osc, g);
+  }
+  return nodes;
+}
+
 export interface ChoirNodes {
   oscillators: OscillatorNode[];
   env: GainNode;
@@ -110,17 +259,33 @@ export function buildChoirChain(ctx: AudioContext, dest: AudioNode, chain: reado
   const all: AudioNode[] = [env];
   const src = ctx.createGain();
   all.push(src);
-  const formants = formantsFor(male);
-  formants.forEach((f, k) => {
+  const scale = male ? CHOIR.maleFormantScale : 1;
+  const base = (it: ChoirItem): Formants => it.formants ?? CHOIR.formants;
+  for (let k = 0; k < 3; k++) {
     const bp = ctx.createBiquadFilter();
     bp.type = "bandpass";
-    bp.frequency.value = f;
-    bp.Q.value = f / CHOIR.bandwidth[k];
+    const f0 = base(chain[0])[k] * scale;
+    bp.frequency.setValueAtTime(f0, start);
+    bp.Q.setValueAtTime(f0 / CHOIR.bandwidth[k], start);
+    // A vowel change inside a chain moves the formants smoothly over FORMANT_GLIDE_SEC.
+    for (let i = 1; i < chain.length; i++) {
+      const fa = base(chain[i - 1])[k] * scale;
+      const fb = base(chain[i])[k] * scale;
+      if (fa === fb) continue;
+      const at = chain[i].on;
+      const dur = Math.min(FORMANT_GLIDE_SEC, chain[i].off - chain[i].on);
+      bp.frequency.setValueAtTime(fa, at);
+      bp.frequency.linearRampToValueAtTime(fb, at + dur);
+      bp.Q.setValueAtTime(fa / CHOIR.bandwidth[k], at);
+      bp.Q.linearRampToValueAtTime(fb / CHOIR.bandwidth[k], at + dur);
+    }
     const g = ctx.createGain();
     g.gain.value = CHOIR.gains[k];
     src.connect(bp).connect(g).connect(env);
     all.push(bp, g);
-  });
+  }
+  const peak = CHOIR.peak * level;
+  for (const it of chain) if (it.consonant) all.push(...buildConsonant(ctx, dest, it, peak));
 
   // Vibrato (cents) shared by the ensemble oscillators; it starts late and grows slowly.
   const lfo = ctx.createOscillator();

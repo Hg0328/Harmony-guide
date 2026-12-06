@@ -1,5 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { CHOIR, envelopePoints, formantsFor, isMalePart, planChains, vibratoDepthAt, type ChoirItem } from "./choir";
+import {
+  CHOIR,
+  FORMANT_GLIDE_SEC,
+  KOREAN_VOWELS,
+  consonantOfSyllable,
+  envelopePoints,
+  formantsFor,
+  isMalePart,
+  markSyllables,
+  planChains,
+  vibratoDepthAt,
+  vowelOfSyllable,
+  type ChoirItem,
+} from "./choir";
+import { solfege } from "./solfege";
 
 const item = (midi: number, on: number, off: number, lyric?: string): ChoirItem => ({ midi, on, off, lyric });
 
@@ -45,5 +59,61 @@ describe("choir voice", () => {
 
   it("chains every connected note when there are no lyrics (different pitches only)", () => {
     expect(planChains([item(60, 0, 1), item(62, 1, 2), item(64, 2, 3)]).map((c) => c.length)).toEqual([3]);
+  });
+});
+
+describe("solfege voice", () => {
+  it("sings 도·솔=ㅗ, 레=ㅔ, 미·시=ㅣ, 파·라=ㅏ", () => {
+    expect(["도", "솔", "레", "미", "시", "파", "라"].map(vowelOfSyllable)).toEqual(["ㅗ", "ㅗ", "ㅔ", "ㅣ", "ㅣ", "ㅏ", "ㅏ"]);
+    expect(vowelOfSyllable("파#")).toBe("ㅏ");
+    for (const v of Object.values(KOREAN_VOWELS)) expect(v).toHaveLength(3);
+  });
+
+  it("keeps every consonant within 20-50 ms with the right type", () => {
+    const kinds = Object.fromEntries(["도", "레", "미", "파", "솔", "라", "시"].map((n) => [n, consonantOfSyllable(n)]));
+    expect([kinds["도"].kind, kinds["레"].kind, kinds["라"].kind]).toEqual(["flap", "flap", "flap"]);
+    expect(kinds["미"].kind).toBe("nasal");
+    expect(kinds["파"].kind).toBe("burst");
+    expect([kinds["솔"].kind, kinds["시"].kind]).toEqual(["fricative", "fricative"]);
+    for (const c of Object.values(kinds)) {
+      expect(c.dur).toBeGreaterThanOrEqual(0.02);
+      expect(c.dur).toBeLessThanOrEqual(0.05);
+    }
+  });
+
+  it("moves formants over 30-50 ms when the syllable changes", () => {
+    expect(FORMANT_GLIDE_SEC).toBeGreaterThanOrEqual(0.03);
+    expect(FORMANT_GLIDE_SEC).toBeLessThanOrEqual(0.05);
+  });
+
+  const name = (m: number): string => solfege(m, 0, "major");
+  it("keeps the vowel across notes of one lyric syllable and changes it at the next lyric", () => {
+    const m = markSyllables(
+      [
+        { midi: 60, lyric: "Twin" },
+        { midi: 62 }, // melisma
+        { midi: 64, lyric: "kle" },
+      ],
+      name,
+    );
+    expect(m.map((x) => x.start)).toEqual([true, false, true]);
+    expect(m.map((x) => x.syl)).toEqual(["도", "도", "미"]);
+  });
+
+  it("without lyrics, starts a new syllable whenever the solfege name changes (movable do)", () => {
+    const m = markSyllables([{ midi: 60 }, { midi: 72 }, { midi: 62 }, { midi: 62 }], name);
+    expect(m.map((x) => x.start)).toEqual([true, false, true, false]);
+    // in G major the tonic G is 도
+    expect(solfege(67, 7, "major")).toBe("도");
+    expect(markSyllables([{ midi: 67 }], (x) => solfege(x, 7, "major"))[0].syl).toBe("도");
+  });
+
+  it("joins touching notes of different syllables into one legato chain only in solfege mode", () => {
+    const items: ChoirItem[] = [
+      { midi: 60, on: 0, off: 1, lyric: "a" },
+      { midi: 62, on: 1, off: 2, lyric: "b" },
+    ];
+    expect(planChains(items).map((c) => c.length)).toEqual([1, 1]);
+    expect(planChains(items, true).map((c) => c.length)).toEqual([2]);
   });
 });

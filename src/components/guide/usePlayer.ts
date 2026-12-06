@@ -6,10 +6,22 @@ import { midiToFreq, panFor, partGain, totalDuration, type MixState } from "./pl
 import { activeLoop, computePlayhead, countInSeconds, createSegmentScheduler, segmentEnd, type Loop, type Segment } from "./playback";
 import { instrumentBuffer } from "./instruments";
 import { FORMANTS, vowelFor } from "./voice";
-import { buildChoirChain, isMalePart, planChains, CHOIR, type ChoirItem } from "./choir";
+import {
+  buildChoirChain,
+  consonantOfSyllable,
+  isMalePart,
+  markSyllables,
+  planChains,
+  vowelOfSyllable,
+  CHOIR,
+  KOREAN_VOWELS,
+  type ChoirItem,
+} from "./choir";
+import { solfege } from "./solfege";
+import type { Mode } from "@/lib/harmony/theory";
 
-/** "choir" = sustained "아~" choir vowel (default); "voice" sings each note's own lyric vowel. */
-export type Timbre = "choir" | "piano" | "guitar" | "voice" | "tone" | "mixed";
+/** "choir" = sustained "아~" choir vowel (default); "solfege" = the same choir synthesizer singing 도·레·미 with matching vowels and short consonants; "voice" sings each note's own lyric vowel. */
+export type Timbre = "choir" | "solfege" | "piano" | "guitar" | "voice" | "tone" | "mixed";
 
 /** "mixed" gives every part its own instrument so the lines can be told apart by ear. */
 const MIXED: ReadonlyArray<Exclude<Timbre, "mixed">> = ["piano", "guitar", "tone", "voice"];
@@ -65,6 +77,8 @@ export function usePlayer(
     beatSongSec?: number;
     /** Song-second range to repeat. */
     loop?: Loop | null;
+    /** Key of the parts, so the solfege voice can name notes (movable do). */
+    solfegeKey?: { tonicPc: number; mode: Mode };
   } = {},
 ) {
   const [playing, setPlaying] = useState(false);
@@ -270,21 +284,30 @@ export function usePlayer(
           const pg = partGains[i];
           const isAcc = i === extrasRef.current.accompanimentIndex;
           const partTimbre = timbreForPart(timbreRef.current, i);
-          if (partTimbre === "choir") {
+          if (partTimbre === "choir" || partTimbre === "solfege") {
+            const sol = partTimbre === "solfege";
+            const key = extrasRef.current.solfegeKey ?? { tonicPc: 0, mode: "major" as Mode };
+            const marks = sol ? markSyllables(part.notes, (m) => solfege(m, key.tonicPc, key.mode)) : [];
             const items: ChoirItem[] = [];
-            for (const n of part.notes) {
+            part.notes.forEach((n, ni) => {
               const fullEnd = n.startSec + n.durationSec;
-              if (fullEnd <= fromS || n.startSec >= endS) continue;
-              items.push({
+              if (fullEnd <= fromS || n.startSec >= endS) return;
+              const item: ChoirItem = {
                 midi: n.midi,
                 on: tS + (Math.max(n.startSec, fromS) - fromS) / speed,
                 off: tS + (Math.min(fullEnd, endS) - fromS) / speed,
                 lyric: n.lyric,
-              });
-            }
+              };
+              if (sol) {
+                item.formants = KOREAN_VOWELS[vowelOfSyllable(marks[ni].syl)];
+                // The consonant is sung where a syllable starts, not when a segment (loop) cuts into one.
+                if (marks[ni].start && n.startSec >= fromS) item.consonant = consonantOfSyllable(marks[ni].syl);
+              }
+              items.push(item);
+            });
             const male = isMalePart(part.notes.map((n) => n.midi));
             const level = i === 0 ? 1 : CHOIR.harmonyLevel;
-            for (const chain of planChains(items)) {
+            for (const chain of planChains(items, sol)) {
               const c = buildChoirChain(ctx, pg, chain, male, level);
               voicesRef.current.push({ osc: c.oscillators[0], env: c.env, nodes: c.all, until: c.until });
               for (const o of c.oscillators.slice(1)) voicesRef.current.push({ osc: o, env: c.env, until: c.until });

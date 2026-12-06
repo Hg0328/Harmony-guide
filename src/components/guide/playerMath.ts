@@ -123,3 +123,9 @@ export const TIMBRE_MAKEUP_DB: Record<"choir" | "solfege" | "piano" | "guitar" |
 export function timbreMakeup(t: keyof typeof TIMBRE_MAKEUP_DB): number {
   return Math.pow(10, TIMBRE_MAKEUP_DB[t] / 20);
 }
+
+/**
+ * Accompaniment level relative to the sung parts: the slider (0-1) is multiplied by this so that at the default 70%
+ * the accompaniment sits 6-8 dB under the sum of the voices (measured; see the PR description).
+ */
+export const ACCOMPANIMENT_SCALE = 6.2;

@@ -1,4 +1,4 @@
-import { CHUNK_EXTRA_H, drawScore, scoreLayout, type ScoreInput } from "./render";
+import { CHUNK_EXTRA_H, SCORE_FONT_FAMILY, drawScore, scoreLayout, type ScoreInput } from "./render";
 import { jpegPagesToPdf, PDF_MARGIN, PDF_PAGE_H, PDF_PAGE_W, type PdfPage } from "./pdf";
 
 const HEADER_UNITS = 64; // title block height on the first page, in SVG units
@@ -46,9 +46,9 @@ export async function scoreToPdf(input: ScoreInput, title: string, subtitle: str
     c.fillRect(0, 0, page.width, page.height);
     if (first) {
       c.fillStyle = "#000";
-      c.font = `bold ${22 * ratio}px sans-serif`;
+      c.font = `bold ${22 * ratio}px ${SCORE_FONT_FAMILY}`;
       c.fillText(title, 10 * ratio, 28 * ratio);
-      c.font = `${12 * ratio}px sans-serif`;
+      c.font = `${12 * ratio}px ${SCORE_FONT_FAMILY}`;
       c.fillText(subtitle, 10 * ratio, 50 * ratio);
     }
     c.drawImage(rowsCanvas, 0, headerPx);
@@ -56,6 +56,18 @@ export async function scoreToPdf(input: ScoreInput, title: string, subtitle: str
     row += count;
   }
   return jpegPagesToPdf(pages);
+}
+
+/**
+ * "곡제목_3명_멜로디+3도위+베이스.pdf": Korean is kept as is; only characters that file systems or browsers reject
+ * are replaced. Part labels come as "가수 N · 3도 위"; the "가수 N ·" prefix is dropped.
+ */
+export function scoreFileName(title: string, partLabels: readonly string[]): string {
+  const clean = (t: string) =>
+    t.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, "_").replace(/\s+/g, "").replace(/^[._]+|_+$/g, "").trim();
+  const names = partLabels.map((l) => clean(l.split("·").pop() ?? l)).filter(Boolean).join("+");
+  const base = [clean(title) || "악보", `${partLabels.length}명`, names].filter(Boolean).join("_");
+  return `${Array.from(base).slice(0, 80).join("")}.pdf`;
 }
 
 /** Trigger a browser download of a PDF. */

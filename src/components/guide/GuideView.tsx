@@ -4,12 +4,12 @@ import { useId, useMemo, useState } from "react";
 import { accompanimentNotes, chordWindowsFromProgression } from "@/lib/accompaniment/chords";
 import { barLength, beatLength, type VoiceType } from "@/lib/harmony";
 import { parseKey } from "@/lib/harmony/theory";
-import { downloadPdf, scoreToPdf } from "@/lib/score/export";
+import { downloadPdf, scoreFileName, scoreToPdf } from "@/lib/score/export";
 import type { Melody, ThreeVoicePreset } from "@/lib/types";
 import { KEY_CHOICES, computeGuide } from "./guideCompute";
 import { partColor, partLabel } from "./labels";
 import { PartRoll, type RollView } from "./PartRoll";
-import { PLAY_MODES, activeNoteIndex, midiToName, mixForMode, partGain, type PlayMode } from "./playerMath";
+import { ACCOMPANIMENT_SCALE, PLAY_MODES, activeNoteIndex, midiToName, mixForMode, partGain, type PlayMode } from "./playerMath";
 import { solfege } from "./solfege";
 import { usePlayer, type Timbre } from "./usePlayer";
 import { applyLyricsToParts, splitLyrics } from "./voice";
@@ -87,7 +87,8 @@ export function GuideView({ melody, singers, preset, ranges, voiceTypes, backing
 
   // ---- chord accompaniment + sheet music: both follow the chord progression the parts were voiced on ----
   const [accOn, setAccOn] = useState(false);
-  const [accVol, setAccVol] = useState(0.6);
+  const [accVol, setAccVol] = useState(0.7);
+  const [pdfSolfege, setPdfSolfege] = useState(false);
   const [pdfState, setPdfState] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
   const [backingOn, setBackingOn] = useState(true);
   const [backingVol, setBackingVol] = useState(0.8);
@@ -113,7 +114,7 @@ export function GuideView({ melody, singers, preset, ranges, voiceTypes, backing
   const extras = useMemo(
     () => ({
       accompanimentIndex: accNotes.length > 0 ? parts.length : undefined,
-      volumes: accNotes.length > 0 ? [...parts.map(() => 1), accVol] : undefined,
+      volumes: accNotes.length > 0 ? [...parts.map(() => 1), accVol * ACCOMPANIMENT_SCALE] : undefined,
       countInBeats: countIn ? countInBeats : 0,
       beatSongSec,
       loop,
@@ -134,11 +135,12 @@ export function GuideView({ melody, singers, preset, ranges, voiceTypes, backing
           bpm: 60 / beatSec,
           meter,
           chords: out ? out.chords.map((c) => ({ beat: c.startBeat, name: c.symbol })) : undefined,
+          solfege: pdfSolfege && solfegeKey ? solfegeKey : undefined,
         },
         melody.title,
-        `${keyName ?? "Key unknown"} · ${meter.numerator}/${meter.denominator} · ♩ = ${beatBpm} · ${parts.map((p) => p.label).join(" / ")}`,
+        `${keyName ?? "Key unknown"} · ${meter.numerator}/${meter.denominator} · ${beatBpm} BPM · ${parts.map((p, i) => partLabel(p, i)).join(" / ")}`,
       );
-      downloadPdf(bytes, `${melody.title.replace(/[\\/:*?"<>|]+/g, "_") || "score"}.pdf`);
+      downloadPdf(bytes, scoreFileName(melody.title, parts.map((p, i) => partLabel(p, i))));
       setPdfState({ busy: false, error: null });
     } catch (e) {
       setPdfState({ busy: false, error: e instanceof Error ? e.message : String(e) });
@@ -511,34 +513,55 @@ export function GuideView({ melody, singers, preset, ranges, voiceTypes, backing
         </p>
       </fieldset>
 
-      <details className={panel} data-testid="accompaniment">
-        <summary className="cursor-pointer text-base font-medium">코드 반주와 악보 PDF (위 코드 진행 그대로)</summary>
-        <div className="mt-3 flex flex-wrap items-center gap-3">
+      <section className={panel} data-testid="accompaniment" aria-labelledby="acc-title">
+        <h3 id="acc-title" className="text-lg font-semibold">코드 반주</h3>
+        <p className={mutedText}>위 피아노 롤의 코드 진행 그대로 코드마다 베이스를, 박마다 코드를 쳐 줘요. 기본은 꺼져 있어요.</p>
+        <div className="mt-2 flex flex-wrap items-center gap-x-5 gap-y-2">
           <label className="flex min-h-11 items-center gap-2 text-base">
-            <input type="checkbox" checked={accOn} onChange={(e) => setAccOn(e.target.checked)} className="h-5 w-5" />
-            코드 반주 재생 (코드마다 베이스 + 박마다 코드)
+            <input type="checkbox" checked={accOn} onChange={(e) => setAccOn(e.target.checked)} className="h-5 w-5" data-testid="acc-on" />
+            코드 반주 켜기
           </label>
-          <label className="flex items-center gap-2 text-base">
-            반주 볼륨
-            <input type="range" min={0} max={1} step={0.05} value={accVol} onChange={(e) => setAccVol(Number(e.target.value))} aria-valuetext={`${Math.round(accVol * 100)}퍼센트`} className="h-11 w-28" />
+          <label className="flex flex-wrap items-center gap-2 text-base">
+            반주 음량
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step={5}
+              value={Math.round(accVol * 100)}
+              onChange={(e) => setAccVol(Number(e.target.value) / 100)}
+              aria-valuetext={`${Math.round(accVol * 100)}퍼센트`}
+              className="h-11 w-36"
+              data-testid="acc-vol"
+            />
+            <span className="tabular-nums" aria-hidden="true">{Math.round(accVol * 100)}%</span>
           </label>
-          {chords.length > 0 && (
-            <p className={`w-full ${mutedText}`} data-testid="chord-list">
-              코드 진행({meter.numerator}/{meter.denominator}박자, 피아노 롤의 코드 이름과 같아요): {chords.map((c) => c.name).join(" ")}
-            </p>
-          )}
-          <div className="flex w-full flex-wrap items-center gap-3">
-            <button type="button" className={btn} onClick={downloadScore} disabled={pdfState.busy} data-testid="download-score">
-              {pdfState.busy ? "PDF 만드는 중…" : "악보 PDF 내려받기"}
-            </button>
-            {pdfState.error && (
-              <p role="alert" className="text-base text-red-800 dark:text-red-200">
-                PDF를 만들지 못했어요: {pdfState.error}
-              </p>
-            )}
-          </div>
         </div>
-      </details>
+        {chords.length > 0 && (
+          <p className={`mt-2 ${mutedText}`} data-testid="chord-list">
+            코드 진행({meter.numerator}/{meter.denominator}박자, 피아노 롤의 코드 이름과 같아요): {chords.map((c) => c.name).join(" ")}
+          </p>
+        )}
+      </section>
+
+      <section className={panel} data-testid="score-export" aria-labelledby="pdf-title">
+        <h3 id="pdf-title" className="text-lg font-semibold">악보 PDF</h3>
+        <p className={mutedText}>모든 파트를 한 장에 쌓아 코드 이름과 함께 그려요. 파일 이름은 곡 제목, 인원수, 파트 순이에요.</p>
+        <div className="mt-2 flex flex-wrap items-center gap-x-5 gap-y-2">
+          <label className="flex min-h-11 items-center gap-2 text-base">
+            <input type="checkbox" checked={pdfSolfege} onChange={(e) => setPdfSolfege(e.target.checked)} className="h-5 w-5" data-testid="pdf-solfege" />
+            음표 아래에 계이름(도·레·미) 표시
+          </label>
+          <button type="button" className={btn} onClick={downloadScore} disabled={pdfState.busy} data-testid="download-score">
+            {pdfState.busy ? "PDF 만드는 중…" : "악보 PDF 내려받기"}
+          </button>
+        </div>
+        {pdfState.error && (
+          <p role="alert" className="mt-2 text-base text-red-800 dark:text-red-200">
+            PDF를 만들지 못했어요: {pdfState.error}
+          </p>
+        )}
+      </section>
 
       <div>
         <button type="button" className={btn} onClick={onBack}>

@@ -1,6 +1,11 @@
 import type { HarmonyPart } from "@/lib/types";
 import { METER_4_4, quantizeToMeasures, quartersPerMeasure, ticksPerMeasure, type ScoreEvent, type ScoreMeter } from "./quantize";
+import type { Mode } from "@/lib/harmony/theory";
+import { solfege } from "@/components/guide/solfege";
 import { spellMidi, vexKeySignature } from "./spelling";
+
+/** Korean-capable stack first (iOS/macOS, Android, Windows), then generic fallbacks. */
+export const SCORE_FONT_FAMILY = '"Apple SD Gothic Neo", "Noto Sans KR", "Noto Sans CJK KR", "Malgun Gothic", "NanumGothic", sans-serif';
 
 export const MEASURES_PER_ROW = 4;
 export const MEASURE_W = 250;
@@ -32,6 +37,8 @@ export interface ScoreInput {
   chords?: readonly ScoreChord[];
   /** Time signature (default 4/4). */
   meter?: ScoreMeter;
+  /** When set, writes the movable-do syllable (도·레·미) under every sounding note. */
+  solfege?: { tonicPc: number; mode: Mode };
 }
 
 export interface ScoreLayout {
@@ -115,6 +122,7 @@ export async function drawScore(
       const restKey = part.bass ? "d/3" : "b/4";
       let x = 10;
       const flat: Array<{ note: InstanceType<typeof VF.StaveNote>; tie: boolean }> = [];
+      let tiedIn = false; // previous note was tied into the next one: that continuation gets no syllable
       const first = r * MEASURES_PER_ROW;
       for (let m = first; m < Math.min(measureCount, first + MEASURES_PER_ROW); m++) {
         const isFirst = m === first;
@@ -128,6 +136,13 @@ export async function drawScore(
           const rest = e.midi === null;
           const key = rest ? restKey : spellMidi(e.midi as number, sig).key;
           const n = new VF.StaveNote({ keys: [key], duration: DURATION[e.ticks] + (rest ? "r" : ""), clef });
+          if (input.solfege && !rest && !tiedIn) {
+            const a = new VF.Annotation(solfege(e.midi as number, input.solfege.tonicPc, input.solfege.mode))
+              .setFont(SCORE_FONT_FAMILY, 11)
+              .setVerticalJustification(VF.Annotation.VerticalJustify.BOTTOM);
+            n.addModifier(a, 0);
+          }
+          tiedIn = !rest && e.tieNext;
           flat.push({ note: n, tie: e.tieNext });
           return n;
         });
@@ -142,7 +157,7 @@ export async function drawScore(
         if (pi === 0 && input.chords) {
           const startX = stave.getNoteStartX();
           const span = stave.getNoteEndX() - startX;
-          ctx.setFont("Arial", 12, "bold");
+          ctx.setFont(SCORE_FONT_FAMILY, 12, "bold");
           for (const c of input.chords) {
             if (Math.floor((c.beat + 1e-6) / barQuarters) !== m) continue;
             ctx.fillText(c.name, startX + (((c.beat + 1e-6) % barQuarters) / barQuarters) * span, y + CHORD_Y_OFFSET);

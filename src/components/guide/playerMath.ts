@@ -49,3 +49,60 @@ export function pitchRange(parts: readonly HarmonyPart[], pad = 2): [number, num
   if (!Number.isFinite(lo)) return [60, 72];
   return [lo - pad, hi + pad];
 }
+
+/** How the parts are combined when playing. "focus" keeps every part but lowers all except the user's. */
+export type PlayMode = "all" | "melody" | "mine" | "melody+mine" | "focus";
+
+export const PLAY_MODES: ReadonlyArray<{ id: PlayMode; label: string }> = [
+  { id: "all", label: "전체" },
+  { id: "melody", label: "멜로디만" },
+  { id: "mine", label: "내 파트만" },
+  { id: "melody+mine", label: "멜로디+내 파트" },
+  { id: "focus", label: "내 파트 강조" },
+];
+
+/**
+ * Mix for a play mode. A manual solo wins over the mode; manual mutes always apply.
+ * `count` is the number of parts, `mine` the index of the user's part.
+ */
+export function mixForMode(
+  mode: PlayMode,
+  mine: number,
+  count: number,
+  manual: { muted: ReadonlySet<number>; solo: ReadonlySet<number> },
+): MixState {
+  if (manual.solo.size > 0) return { muted: manual.muted, solo: manual.solo, practice: false, mine };
+  const audible = new Set<number>();
+  for (let i = 0; i < count; i++) {
+    if (mode === "melody" ? i === 0 : mode === "mine" ? i === mine : mode === "melody+mine" ? i === 0 || i === mine : true) {
+      audible.add(i);
+    }
+  }
+  const muted = new Set(manual.muted);
+  for (let i = 0; i < count; i++) if (!audible.has(i)) muted.add(i);
+  return { muted, solo: new Set(), practice: mode === "focus", mine };
+}
+
+/** Index of the note sounding at `sec` (start <= sec < end), or -1. */
+export function activeNoteIndex(notes: ReadonlyArray<{ startSec: number; durationSec: number }>, sec: number): number {
+  let lo = 0;
+  let hi = notes.length - 1;
+  let found = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (notes[mid].startSec <= sec) {
+      found = mid;
+      lo = mid + 1;
+    } else hi = mid - 1;
+  }
+  if (found >= 0 && sec < notes[found].startSec + notes[found].durationSec) return found;
+  return -1;
+}
+
+/** Stereo position per part so the voices can be told apart by ear (-1 left .. 1 right). */
+export function panFor(index: number, count: number): number {
+  if (count <= 1) return 0;
+  if (count === 2) return index === 0 ? -0.35 : 0.35;
+  if (count === 3) return [0, -0.6, 0.6][index] ?? 0;
+  return [0, -0.7, 0.7, 0][index] ?? 0;
+}

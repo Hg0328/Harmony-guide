@@ -1,6 +1,6 @@
 import type { HarmonyPart, Note, ThreeVoicePreset, VoiceRole } from "@/lib/types";
 import { CHORD_SETS, chooseProgression, chordPcs, type ChordDef, type SegmentInfo } from "./chords";
-import { cleanMelody } from "./clean";
+import { cleanMelody, type Adjustment } from "./clean";
 import { detectKey, formatKey, parseKey, type ParsedKey } from "./theory";
 import { voiceParts, type Slot, type VoicePart } from "./voicing";
 
@@ -98,8 +98,11 @@ export interface HarmonizeOutput {
   layout: { requested: Layout; used: Layout; adjusted: boolean };
   /** Whether the melody fits singer 1's range, and key changes that would make it fit. The melody is never octave-shifted. */
   lead: { fits: boolean; outOfRangeCount: number; suggestions: TransposeSuggestion[] };
-  /** Pre-processing summary. */
-  cleaned: { snapped: number; merged: number };
+  /** Pre-processing summary; `adjustments` lists the cleaned notes that were changed. */
+  cleaned: { snapped: number; merged: number; adjustments: Adjustment[] };
+  /** Seconds per quarter-note beat and the time of the first note (beat 0). */
+  beatSec: number;
+  originSec: number;
   /** Spans where the harmony may be inaccurate (ordering relaxed or a part outside its range). */
   flags: Flag[];
   /** Leaps of a 6th that close an octave-wide gap under the melody (allowed exception). */
@@ -172,7 +175,7 @@ interface Ev {
 
 const SLOT_ROLE: Record<Slot, VoiceRole> = {
   "near-above": "third-above",
-  "far-above": "third-above",
+  "far-above": "fifth-above",
   "near-below": "third-below",
   "far-below": "fifth-below",
   bass: "bass",
@@ -313,10 +316,12 @@ export function generateHarmony(input: HarmonizeInput): HarmonizeOutput {
       rangeSources: setup0.sources,
       layout: { requested, used: requested, adjusted: false },
       lead: { fits: true, outOfRangeCount: 0, suggestions: [] },
-      cleaned: { snapped: cleaned.snapped, merged: cleaned.merged },
+      cleaned: { snapped: cleaned.snapped, merged: cleaned.merged, adjustments: cleaned.adjustments },
       flags: [],
       leapRelaxations: 0,
       transposed,
+      beatSec: input.bpm && input.bpm > 0 ? 60 / input.bpm : 0.5,
+      originSec: 0,
     };
   }
 
@@ -463,9 +468,11 @@ export function generateHarmony(input: HarmonizeInput): HarmonizeOutput {
       outOfRangeCount,
       suggestions: outOfRangeCount === 0 ? [] : transposeSuggestions(melodyMidi, leadRange, parsed),
     },
-    cleaned: { snapped: cleaned.snapped, merged: cleaned.merged },
+    cleaned: { snapped: cleaned.snapped, merged: cleaned.merged, adjustments: cleaned.adjustments },
     flags,
     leapRelaxations: voiced.leapRelaxations,
     transposed,
+    beatSec,
+    originSec: t0,
   };
 }

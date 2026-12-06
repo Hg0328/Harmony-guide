@@ -93,10 +93,10 @@ export function measure(out: HarmonizeOutput, melodyNotes: readonly Note[], bpm:
     if (nearestBelow >= 12 && nearestBelow !== Infinity) m.wideGaps++;
     // vertical order: expected from roles (above parts first, melody, then the rest in listed order)
     const above = parts
-      .map((p, k) => (p.role === "third-above" ? k : -1))
+      .map((p, k) => (p.role === "third-above" || p.role === "fifth-above" ? k : -1))
       .filter((k) => k >= 0)
-      .sort((x, y) => Number(parts[y].label.includes("5th above")) - Number(parts[x].label.includes("5th above")));
-    const below = parts.map((p, k) => (p.role !== "third-above" && k !== 0 ? k : -1)).filter((k) => k >= 0);
+      .sort((x, y) => Number(parts[y].role === "fifth-above") - Number(parts[x].role === "fifth-above"));
+    const below = parts.map((p, k) => (p.role !== "third-above" && p.role !== "fifth-above" && k !== 0 ? k : -1)).filter((k) => k >= 0);
     const order = [...above, 0, ...below];
     for (let k = 0; k + 1 < order.length; k++) {
       const hi = parts[order[k]].notes[i].midi;

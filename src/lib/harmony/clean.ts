@@ -1,12 +1,21 @@
 import type { Note } from "@/lib/types";
 import { SCALES, type ParsedKey } from "./theory";
 
+/** A note that pre-processing changed. `index` refers to the cleaned note list. */
+export interface Adjustment {
+  index: number;
+  kind: "snapped" | "extended";
+  /** Pitch the tracker reported (rounded to a semitone) before it was moved to the scale; snapped notes only. */
+  originalMidi?: number;
+}
+
 export interface CleanResult {
   notes: Note[];
   /** Notes moved to the nearest scale tone. */
   snapped: number;
   /** Very short notes absorbed into a neighbour or dropped. */
   merged: number;
+  adjustments: Adjustment[];
 }
 
 const MIN_NOTE_SEC = 0.1;
@@ -30,12 +39,14 @@ export function cleanMelody(input: readonly Note[], key: ParsedKey, minNoteSec =
   // 1. merge very short notes
   let merged = 0;
   const kept: Note[] = [];
+  const extended = new Set<number>();
   for (const n of sorted) {
     if (n.durationSec < minNoteSec - 1e-9) {
       merged++;
       const prev = kept[kept.length - 1];
       if (prev && n.startSec - (prev.startSec + prev.durationSec) < CONTIGUOUS_SEC) {
         prev.durationSec = Math.max(prev.durationSec, n.startSec + n.durationSec - prev.startSec);
+        extended.add(kept.length - 1);
       }
       continue;
     }
@@ -45,7 +56,8 @@ export function cleanMelody(input: readonly Note[], key: ParsedKey, minNoteSec =
   // 2. snap to the scale
   let snapped = 0;
   let prevMidi: number | null = null;
-  const out = kept.map((n) => {
+  const adjustments: Adjustment[] = [];
+  const out = kept.map((n, idx) => {
     const raw = n.midi;
     let m = Math.round(raw);
     if (!scale.has(((m % 12) + 12) % 12)) {
@@ -63,11 +75,14 @@ export function cleanMelody(input: readonly Note[], key: ParsedKey, minNoteSec =
           best = c;
         }
       }
+      adjustments.push({ index: idx, kind: "snapped", originalMidi: Math.round(raw) });
       m = best;
       snapped++;
     }
     prevMidi = m;
     return { ...n, midi: m };
   });
-  return { notes: out, snapped, merged };
+  for (const idx of extended) if (!adjustments.some((a) => a.index === idx)) adjustments.push({ index: idx, kind: "extended" });
+  adjustments.sort((a, b) => a.index - b.index);
+  return { notes: out, snapped, merged, adjustments };
 }

@@ -2,11 +2,18 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { HarmonyPart } from "@/lib/types";
-import { midiToFreq, partGain, totalDuration, type MixState } from "./playerMath";
+import { midiToFreq, panFor, partGain, totalDuration, type MixState } from "./playerMath";
+import { activeLoop, computePlayhead, countInSeconds, type Loop } from "./playback";
 import { instrumentBuffer } from "./instruments";
 import { FORMANTS, vowelFor } from "./voice";
 
-export type Timbre = "piano" | "guitar" | "voice" | "tone";
+export type Timbre = "piano" | "guitar" | "voice" | "tone" | "mixed";
+
+/** "mixed" gives every part its own instrument so the lines can be told apart by ear. */
+const MIXED: ReadonlyArray<Exclude<Timbre, "mixed">> = ["piano", "guitar", "tone", "voice"];
+export function timbreForPart(t: Timbre, index: number): Exclude<Timbre, "mixed"> {
+  return t === "mixed" ? MIXED[index % MIXED.length] : t;
+}
 
 const FORMANT_GAINS = [1, 0.5, 0.25] as const;
 const FORMANT_BANDWIDTH_HZ = [80, 100, 120] as const;
@@ -42,9 +49,18 @@ export function usePlayer(
   backing: BackingTrack | null = null,
   timbre: Timbre = "voice",
   /** Optional extras: which part index is the chord accompaniment (always plays piano/guitar) and per-part volumes. */
-  extras: { accompanimentIndex?: number; volumes?: readonly number[] } = {},
+  extras: {
+    accompanimentIndex?: number;
+    volumes?: readonly number[];
+    /** Metronome beats played before the song starts (0 = none) and the beat length in song seconds. */
+    countInBeats?: number;
+    beatSongSec?: number;
+    /** Song-second range to repeat. */
+    loop?: Loop | null;
+  } = {},
 ) {
   const [playing, setPlaying] = useState(false);
+  const [countInBeat, setCountInBeat] = useState(0);
   const [position, setPosition] = useState(0);
   const duration = totalDuration(parts);
 
@@ -147,6 +163,7 @@ export function usePlayer(
       teardown();
       playingRef.current = false;
       setPlaying(false);
+      setCountInBeat(0);
       if (resetTo !== null) {
         posRef.current = resetTo;
         setPosition(resetTo);
@@ -155,17 +172,38 @@ export function usePlayer(
     [teardown],
   );
 
+  const startRef = useRef<(from: number, countIn: boolean) => Promise<void>>(async () => {});
+
   const start = useCallback(
-    async (fromSec: number) => {
+    async (fromSec: number, countIn = false) => {
       teardown();
       const ctx = ctxRef.current ?? createContext();
       ctxRef.current = ctx;
       if (ctx.state === "suspended") await ctx.resume();
 
       const speed = tempoRef.current;
-      const t0 = ctx.currentTime + 0.05;
+      const beats = countIn ? (extrasRef.current.countInBeats ?? 0) : 0;
+      const beatSongSec = extrasRef.current.beatSongSec ?? 0.5;
+      const lead = beats > 0 ? countInSeconds(beats, beatSongSec, speed) : 0;
+      const base = ctx.currentTime + 0.05;
+      const t0 = base + lead;
+      const lp = activeLoop(extrasRef.current.loop ?? null, fromSec);
       fromRef.current = fromSec;
       startedAtRef.current = t0;
+
+      // Count-in clicks: accented first beat.
+      for (let k = 0; k < beats; k++) {
+        const at = base + (k * beatSongSec) / speed;
+        const click = ctx.createOscillator();
+        click.frequency.value = k === 0 ? 1500 : 1000;
+        const env = ctx.createGain();
+        env.gain.setValueAtTime(0.35, at);
+        env.gain.exponentialRampToValueAtTime(0.001, at + 0.06);
+        click.connect(env).connect(ctx.destination);
+        click.start(at);
+        click.stop(at + 0.08);
+        voicesRef.current.push({ osc: click, env });
+      }
 
       // Original audio behind the parts (same timeline as the extracted notes). Only at normal speed:
       // playbackRate would shift its pitch against the synthesized parts.
@@ -179,6 +217,7 @@ export function usePlayer(
         src.buffer = buf;
         src.connect(g);
         src.start(t0, fromSec);
+        if (lp) src.stop(t0 + (lp.end - fromSec) / speed);
         backingSrcRef.current = src;
         backingGainRef.current = g;
       }
@@ -186,16 +225,22 @@ export function usePlayer(
       parts.forEach((part, i) => {
         const pg = ctx.createGain();
         pg.gain.value = partGain(i, mixRef.current) * (extrasRef.current.volumes?.[i] ?? 1);
-        pg.connect(ctx.destination);
+        const isAcc = i === extrasRef.current.accompanimentIndex;
+        const melodicCount = isAcc ? parts.length - 1 : parts.length;
+        const pan = ctx.createStereoPanner();
+        pan.pan.value = isAcc ? 0 : panFor(i, melodicCount);
+        pg.connect(pan).connect(ctx.destination);
         partGainsRef.current.push(pg);
+        const partTimbre = timbreForPart(timbreRef.current, i);
         for (const n of part.notes) {
-          const end = n.startSec + n.durationSec;
-          if (end <= fromSec) continue;
+          const fullEnd = n.startSec + n.durationSec;
+          if (fullEnd <= fromSec) continue;
+          if (lp && n.startSec >= lp.end) continue;
+          const end = lp ? Math.min(fullEnd, lp.end) : fullEnd;
           const s = Math.max(n.startSec, fromSec);
           const on = t0 + (s - fromSec) / speed;
           const off = t0 + (end - fromSec) / speed;
-          const isAcc = i === extrasRef.current.accompanimentIndex;
-          const inst = isAcc && timbreRef.current !== "guitar" ? "piano" : timbreRef.current;
+          const inst = isAcc && partTimbre !== "guitar" ? "piano" : partTimbre;
           if (inst === "piano" || inst === "guitar") {
             // Pre-rendered plucked/struck note; held until the note ends, then a short release.
             const buf = instrumentBuffer(ctx, inst, n.midi, n.durationSec);
@@ -220,7 +265,7 @@ export function usePlayer(
           const env = ctx.createGain();
           const rel = Math.min(0.04, (off - on) / 2);
           let peak = 0.18;
-          if (timbreRef.current === "voice") {
+          if (partTimbre === "voice") {
             // Sawtooth source through three parallel band-pass "formant" filters, with light vibrato.
             osc.type = "sawtooth";
             peak = 0.3;
@@ -262,13 +307,24 @@ export function usePlayer(
       setPlaying(true);
       const tick = () => {
         if (!playingRef.current) return;
-        const pos = Math.min(
+        const head = computePlayhead({
+          ctxTime: ctx.currentTime,
+          startAt: startedAtRef.current,
+          from: fromRef.current,
+          speed: tempoRef.current,
           duration,
-          fromRef.current + Math.max(0, ctx.currentTime - startedAtRef.current) * tempoRef.current,
-        );
-        posRef.current = pos;
-        setPosition(pos);
-        if (pos >= duration) {
+          loop: extrasRef.current.loop ?? null,
+          countInBeats: beats,
+          beatSongSec,
+        });
+        if (head.phase === "wrap") {
+          void startRef.current(head.position, false);
+          return;
+        }
+        posRef.current = head.position;
+        setPosition(head.position);
+        setCountInBeat(head.countInBeat);
+        if (head.phase === "ended") {
           stopInternal(0);
           return;
         }
@@ -278,10 +334,14 @@ export function usePlayer(
     },
     [parts, duration, teardown, stopInternal],
   );
+  useEffect(() => {
+    startRef.current = start;
+  }, [start]);
 
   const play = useCallback(() => {
-    const from = posRef.current >= duration ? 0 : posRef.current;
-    void start(from);
+    const lp = activeLoop(extrasRef.current.loop ?? null, 0);
+    const from = lp ? lp.start : posRef.current >= duration ? 0 : posRef.current;
+    void start(from, true);
   }, [start, duration]);
 
   const stop = useCallback(() => stopInternal(0), [stopInternal]);
@@ -303,6 +363,15 @@ export function usePlayer(
     if (playingRef.current) void start(posRef.current);
   }, [timbre, start]);
 
+  // Loop edited while playing: restart from the current position (no count-in).
+  const loopKey = extras.loop ? `${extras.loop.start}-${extras.loop.end}` : "";
+  const loopKeyRef = useRef(loopKey);
+  useEffect(() => {
+    if (loopKeyRef.current === loopKey) return;
+    loopKeyRef.current = loopKey;
+    if (playingRef.current) void start(posRef.current, false);
+  }, [loopKey, start]);
+
   // Tempo change while playing: restart from the current position at the new speed.
   useEffect(() => {
     tempoRef.current = tempo;
@@ -318,5 +387,5 @@ export function usePlayer(
     [teardown],
   );
 
-  return { playing, position, duration, play, stop, seek, backingError };
+  return { playing, position, duration, countInBeat, play, stop, seek, backingError };
 }

@@ -2,6 +2,7 @@
 
 import { useId, useRef, useState } from "react";
 import { extractMelody } from "@/lib/audio";
+import { MAX_DURATION_SEC, MAX_FILE_BYTES } from "@/lib/audio/constants";
 import type { Melody, UploadStatus } from "@/lib/types";
 
 interface Props {
@@ -12,15 +13,15 @@ interface Props {
 }
 
 const STEPS: Array<{ state: UploadStatus["state"]; label: string }> = [
-  { state: "uploading", label: "Uploading" },
-  { state: "extracting", label: "Extracting melody" },
-  { state: "done", label: "Done" },
-  { state: "error", label: "Error" },
+  { state: "uploading", label: "파일 읽는 중" },
+  { state: "extracting", label: "멜로디 뽑는 중" },
+  { state: "done", label: "완료" },
+  { state: "error", label: "오류" },
 ];
 
 function friendlyError(e: unknown): string {
   const raw = e instanceof Error ? e.message : String(e);
-  return `Melody extraction failed: ${raw}`;
+  return `멜로디를 뽑지 못했어요: ${raw}`;
 }
 
 export function UploadPanel({ status, onStatus, onFile }: Props) {
@@ -34,7 +35,7 @@ export function UploadPanel({ status, onStatus, onFile }: Props) {
     onFile?.(null);
     onStatus({ state: "uploading" });
     if (!file.type.startsWith("audio/")) {
-      onStatus({ state: "error", message: `"${file.name}" is not an audio file (type: ${file.type || "unknown"}).` });
+      onStatus({ state: "error", message: `"${file.name}"은(는) 오디오 파일이 아니에요 (형식: ${file.type || "알 수 없음"}).` });
       return;
     }
     try {
@@ -76,7 +77,7 @@ export function UploadPanel({ status, onStatus, onFile }: Props) {
         }`}
         data-testid="dropzone"
       >
-        <p className="text-sm">Drag an audio file here, or</p>
+        <p className="text-base">오디오 파일을 여기로 끌어다 놓거나,</p>
         <input
           ref={inputRef}
           id={`${uid}-file`}
@@ -91,14 +92,17 @@ export function UploadPanel({ status, onStatus, onFile }: Props) {
         />
         <label
           htmlFor={`${uid}-file`}
-          className="inline-flex min-h-11 cursor-pointer items-center rounded-md border border-zinc-500 px-4 text-sm font-medium focus-within:outline-2 focus-within:outline-blue-600 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+          className="inline-flex min-h-11 cursor-pointer items-center rounded-md border border-zinc-500 px-4 text-base font-medium focus-within:outline-2 focus-within:outline-blue-600 hover:bg-zinc-100 dark:hover:bg-zinc-800"
         >
-          Choose audio file
+          파일 선택
         </label>
-        {fileName && <p className="text-sm text-zinc-600 dark:text-zinc-400">Selected: {fileName}</p>}
+        <p className="text-base text-zinc-700 dark:text-zinc-300" data-testid="upload-guidance">
+          지원 형식: MP3, WAV, M4A(AAC), OGG, FLAC 등 브라우저가 재생할 수 있는 오디오 파일이에요. 최대 {Math.round(MAX_FILE_BYTES / (1024 * 1024))}MB, {Math.round(MAX_DURATION_SEC / 60)}분까지 올릴 수 있어요. 노래가 또렷하게 들리는 음원일수록 멜로디가 정확해요.
+        </p>
+        {fileName && <p className="text-base text-zinc-700 dark:text-zinc-300">선택한 파일: {fileName}</p>}
       </div>
 
-      <ol className="grid grid-cols-2 gap-2 sm:grid-cols-4" aria-label="Upload progress" data-testid="upload-steps">
+      <ol className="grid grid-cols-2 gap-2 sm:grid-cols-4" aria-label="업로드 진행 상황" data-testid="upload-steps">
         {STEPS.map((s) => {
           const active = current === s.state;
           return (
@@ -107,12 +111,12 @@ export function UploadPanel({ status, onStatus, onFile }: Props) {
               aria-current={active ? "step" : undefined}
               data-state={s.state}
               data-active={active}
-              className={`rounded-md border px-3 py-2 text-sm ${
+              className={`rounded-md border px-3 py-2 text-base ${
                 active
                   ? s.state === "error"
                     ? "border-red-700 bg-red-50 font-semibold text-red-900 dark:bg-red-950 dark:text-red-100"
                     : "border-blue-700 bg-blue-50 font-semibold text-blue-950 dark:bg-blue-950 dark:text-blue-100"
-                  : "border-zinc-300 text-zinc-600 dark:border-zinc-700 dark:text-zinc-400"
+                  : "border-zinc-400 text-zinc-700 dark:border-zinc-600 dark:text-zinc-300"
               }`}
             >
               {s.label}
@@ -123,37 +127,37 @@ export function UploadPanel({ status, onStatus, onFile }: Props) {
       </ol>
 
       <div aria-live="polite" data-testid="upload-status">
-        {status?.state === "uploading" && <p>Reading the file…</p>}
+        {status?.state === "uploading" && <p className="text-base">파일을 읽는 중…</p>}
         {status?.state === "extracting" && (
           <div>
-            <label className="text-sm" htmlFor={`${uid}-prog`}>
-              Extracting melody
+            <label className="text-base" htmlFor={`${uid}-prog`}>
+              멜로디 뽑는 중
             </label>
             <progress id={`${uid}-prog`} className="block w-full" max={1} value={status.progress} />
           </div>
         )}
         {status?.state === "done" && (
-          <p>
-            Extracted {status.melody.notes.length} notes
-            {status.melody.key ? ` in ${status.melody.key}` : ""}. Continue to choose the number of singers.
+          <p className="text-base">
+            음 {status.melody.notes.length}개를 뽑았어요
+            {status.melody.key ? ` (${status.melody.key})` : ""}. 다음으로 가수 수를 정해 주세요.
           </p>
         )}
       </div>
 
       {status?.state === "error" && (
         <div role="alert" className="rounded-md border border-red-700 bg-red-50 p-4 text-red-900 dark:bg-red-950 dark:text-red-100" data-testid="upload-error">
-          <h3 className="font-semibold">Upload failed</h3>
-          <p className="mt-1 text-sm">{status.message}</p>
+          <h3 className="text-base font-semibold">올리지 못했어요</h3>
+          <p className="mt-1 text-base">{status.message}</p>
           <button
             type="button"
-            className="mt-3 min-h-11 rounded-md border border-red-800 px-4 text-sm font-medium hover:bg-red-100 dark:hover:bg-red-900"
+            className="mt-3 min-h-11 rounded-md border border-red-800 px-4 text-base font-medium hover:bg-red-100 dark:hover:bg-red-900"
             onClick={() => {
               onStatus(null);
               setFileName(null);
               inputRef.current?.focus();
             }}
           >
-            Try another file
+            다른 파일 고르기
           </button>
         </div>
       )}

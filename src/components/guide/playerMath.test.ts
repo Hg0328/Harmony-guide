@@ -41,3 +41,30 @@ describe("playerMath", () => {
     expect(pitchRange([], 2)).toEqual([60, 72]);
   });
 });
+
+import { activeNoteIndex, mixForMode, panFor, partGain as gain2 } from "./playerMath";
+
+describe("play modes", () => {
+  const manual = { muted: new Set<number>(), solo: new Set<number>() };
+  const gains = (m: ReturnType<typeof mixForMode>, n: number) => Array.from({ length: n }, (_, i) => gain2(i, m));
+  it("all / melody / mine / melody+mine / focus", () => {
+    expect(gains(mixForMode("all", 2, 4, manual), 4)).toEqual([1, 1, 1, 1]);
+    expect(gains(mixForMode("melody", 2, 4, manual), 4)).toEqual([1, 0, 0, 0]);
+    expect(gains(mixForMode("mine", 2, 4, manual), 4)).toEqual([0, 0, 1, 0]);
+    expect(gains(mixForMode("melody+mine", 2, 4, manual), 4)).toEqual([1, 0, 1, 0]);
+    expect(gains(mixForMode("focus", 2, 4, manual), 4)).toEqual([0.25, 0.25, 1, 0.25]);
+  });
+  it("manual mute applies on top of a mode, manual solo wins over it", () => {
+    expect(gains(mixForMode("all", 0, 3, { muted: new Set([1]), solo: new Set() }), 3)).toEqual([1, 0, 1]);
+    expect(gains(mixForMode("melody", 0, 3, { muted: new Set(), solo: new Set([2]) }), 3)).toEqual([0, 0, 1]);
+  });
+  it("finds the sounding note and pans voices apart", () => {
+    const notes = [
+      { startSec: 0, durationSec: 1 },
+      { startSec: 1, durationSec: 0.5 },
+    ];
+    expect([activeNoteIndex(notes, 0), activeNoteIndex(notes, 0.99), activeNoteIndex(notes, 1), activeNoteIndex(notes, 1.5), activeNoteIndex(notes, -1)]).toEqual([0, 0, 1, -1, -1]);
+    const pans = [0, 1, 2].map((i) => panFor(i, 3));
+    expect(new Set(pans).size).toBe(3);
+  });
+});

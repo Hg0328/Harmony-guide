@@ -3,15 +3,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { HarmonyPart } from "@/lib/types";
 import { midiToFreq, partGain, totalDuration, type MixState } from "./playerMath";
+import { instrumentBuffer } from "./instruments";
 import { FORMANTS, vowelFor } from "./voice";
 
-export type Timbre = "voice" | "tone";
+export type Timbre = "piano" | "guitar" | "voice" | "tone";
 
 const FORMANT_GAINS = [1, 0.5, 0.25] as const;
 const FORMANT_BANDWIDTH_HZ = [80, 100, 120] as const;
 
 interface Voice {
-  osc: OscillatorNode;
+  osc: AudioScheduledSourceNode;
   env: GainNode;
   /** Vibrato oscillator and formant nodes for the "voice" timbre. */
   vib?: OscillatorNode;
@@ -189,6 +190,25 @@ export function usePlayer(
           const s = Math.max(n.startSec, fromSec);
           const on = t0 + (s - fromSec) / speed;
           const off = t0 + (end - fromSec) / speed;
+          const inst = timbreRef.current;
+          if (inst === "piano" || inst === "guitar") {
+            // Pre-rendered plucked/struck note; held until the note ends, then a short release.
+            const buf = instrumentBuffer(ctx, inst, n.midi, n.durationSec);
+            const offset = Math.max(0, fromSec - n.startSec);
+            if (offset >= buf.duration) continue;
+            const src = ctx.createBufferSource();
+            src.buffer = buf;
+            const env = ctx.createGain();
+            const release = inst === "piano" ? 0.25 : 0.35;
+            env.gain.setValueAtTime(1, on);
+            env.gain.setValueAtTime(1, Math.max(on, off));
+            env.gain.linearRampToValueAtTime(0, off + release);
+            src.connect(env).connect(pg);
+            src.start(on, offset);
+            src.stop(off + release + 0.02);
+            voicesRef.current.push({ osc: src, env });
+            continue;
+          }
           const osc = ctx.createOscillator();
           const freq = midiToFreq(n.midi);
           osc.frequency.value = freq;
